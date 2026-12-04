@@ -27,16 +27,16 @@ export const UNCATEGORIZED_NAME = "未分类";
  * 「已收藏」筛选项：选中后跨全部分类只展示 favorite === true 的收藏。
  * 它不是真实分类，store 里查不到这个 id，渲染时要单独分支处理。
  */
-export const FAVORITES_SECTION_ID = '__favorites__';
+export const FAVORITES_SECTION_ID = "__favorites__";
 
 /**
  * 顶栏 GitHub 图标指向的仓库地址。
  * 目前是占位值：项目开源后改成真实仓库地址。
  */
-export const GITHUB_REPO_URL = 'https://github.com/your-name/navhub';
+export const GITHUB_REPO_URL = "https://github.com/RK5123153/navhub";
 
 /** 搜索框快捷键提示文案。 */
-export const SEARCH_SHORTCUT_HINT = '/';
+export const SEARCH_SHORTCUT_HINT = "/";
 
 /**
  * 图标加载超时：国内网络下 favicon 服务可能既不成功也不报错（请求悬挂），
