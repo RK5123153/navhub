@@ -8,17 +8,17 @@
 export const STORE_VERSION = 3;
 
 /** localStorage 键。保持 v1 不变：这样老用户的数据能被新版本直接读到并迁移。 */
-export const STORE_STORAGE_KEY = 'navhub.store.v1';
+export const STORE_STORAGE_KEY = "navhub.store.v1";
 /** 本地数据损坏时，原始字符串备份到这里，绝不直接丢弃用户数据。 */
-export const CORRUPT_STORAGE_KEY = 'navhub.store.v1.corrupt';
-export const THEME_STORAGE_KEY = 'navhub.theme';
+export const CORRUPT_STORAGE_KEY = "navhub.store.v1.corrupt";
+export const THEME_STORAGE_KEY = "navhub.theme";
 
 /**
  * 「未分类」是兜底分类：删除其他分类时，其下收藏会移到这里，
  * 因此它不允许被删除或重命名。
  */
-export const UNCATEGORIZED_ID = 'uncategorized';
-export const UNCATEGORIZED_NAME = '未分类';
+export const UNCATEGORIZED_ID = "uncategorized";
+export const UNCATEGORIZED_NAME = "未分类";
 
 /**
  * 「已收藏」伪分类 id。
@@ -46,7 +46,7 @@ export const FAVICON_TIMEOUT_MS = 4000;
 
 /** 写入 localStorage 失败（多为超出配额）时统一给用户看的文案。 */
 export const PERSIST_ERROR_MESSAGE =
-  '保存失败：超出浏览器存储上限，本次修改未生效。请先导出备份并清理浏览器存储。';
+  "保存失败：超出浏览器存储上限，本次修改未生效。请先导出备份并清理浏览器存储。";
 
 /** 导入上限：防止一次性塞入过多数据把 localStorage 撑爆。 */
 export const MAX_BOOKMARKS = 2000;
@@ -62,7 +62,7 @@ export const SEARCH_DEBOUNCE_MS = 150;
 export const SECTION_PAGE_SIZE = 48;
 
 /** 单词卡片「已掌握」状态的 localStorage 键。 */
-export const WORD_MASTERED_STORAGE_KEY = 'navhub.words.mastered';
+export const WORD_MASTERED_STORAGE_KEY = "navhub.words.mastered";
 
 /** 排行榜展示条数。 */
 export const RANK_LIMIT = 50;
