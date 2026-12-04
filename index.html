@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>拾页 NavHub · 网页收藏导航</title>
+    <meta
+      name="description"
+      content="新粗野主义风格的个人网页收藏导航站：分类整理、实时搜索、一键新增，数据保存在本地浏览器。"
+    />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect x='4' y='4' width='92' height='92' rx='20' fill='%23F4D35E' stroke='%23241C15' stroke-width='8'/><text x='50' y='70' font-size='54' font-family='sans-serif' font-weight='800' text-anchor='middle' fill='%23241C15'>N</text></svg>"
+    />
+    <!--
+      字体按家族拆成多个 <link>：国内网络下某个家族请求失败不会连累其他家族，
+      同时 tailwind.config.js 里已经配置了 PingFang SC / system-ui 降级栈，离线也美观。
+    -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700;900&display=swap"
+      rel="stylesheet"
+    />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Newsreader:ital,wght@1,400;1,500&display=swap"
+      rel="stylesheet"
+    />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;600&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

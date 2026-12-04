@@ -1,0 +1,154 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * 设计 token 全部来自参考站 mmh1.top 的实测 CSS（新粗野主义 / 印章风）。
+ * 语义色用 CSS 变量承载，这样深色模式只需换一组变量值，组件本身不用写 dark: 分支。
+ */
+@layer base {
+  :root {
+    --ink: #241C15;
+    --ink-secondary: #5A5147;
+    --ink-tertiary: #88837C;
+    --surface: #FBEFE3;
+    --page: #FFFFFF;
+    --stamp-color: #241C15;
+    --overlay: rgba(36, 28, 21, 0.55);
+  }
+
+  .dark {
+    /* 深色模式保留硬投影质感：投影与描边改为奶油色，在深底上依然"盖得住"。 */
+    --ink: #FBEFE3;
+    --ink-secondary: #CFC3B4;
+    --ink-tertiary: #A0968A;
+    --surface: #2B231C;
+    --page: #17120E;
+    --stamp-color: #FBEFE3;
+    --overlay: rgba(10, 8, 6, 0.72);
+  }
+
+  html {
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    @apply bg-page font-sans text-ink;
+    font-size: 16px;
+    line-height: 1.6;
+    font-weight: 400;
+  }
+
+  ::selection {
+    background: #F4D35E;
+    color: #241C15;
+  }
+}
+
+@layer components {
+  /* ---------- 卡片 ---------- */
+  .stamp-card {
+    @apply rounded-xl border-2 border-ink bg-surface shadow-stamp transition-[transform,box-shadow] duration-150;
+  }
+
+  /* hover 上浮并放大投影；active 时"盖章"下去，投影归零。 */
+  .stamp-card-interactive {
+    @apply cursor-pointer;
+  }
+
+  .stamp-card-interactive:hover {
+    transform: translate(-2px, -2px);
+    box-shadow: 8px 8px 0 0 var(--stamp-color);
+  }
+
+  .stamp-card-interactive:active {
+    transform: translate(3px, 3px);
+    box-shadow: 0 0 0 0 var(--stamp-color);
+  }
+
+  /* ---------- 按钮 ---------- */
+  .stamp-btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-lg border-2 border-ink px-4 py-2 text-sm font-bold shadow-stamp transition-[transform,box-shadow,background-color] duration-150 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .stamp-btn:hover:not(:disabled) {
+    transform: translate(-2px, -2px);
+    box-shadow: 6px 6px 0 0 var(--stamp-color);
+  }
+
+  .stamp-btn:active:not(:disabled) {
+    transform: translate(3px, 3px);
+    box-shadow: 0 0 0 0 var(--stamp-color);
+  }
+
+  .stamp-btn-primary {
+    @apply bg-coral text-ink-fixed;
+  }
+
+  .stamp-btn-butter {
+    @apply bg-butter text-ink-fixed;
+  }
+
+  .stamp-btn-ghost {
+    @apply bg-surface text-ink;
+  }
+
+  /* ---------- 图标按钮（卡片右上角的编辑/删除等） ---------- */
+  .stamp-icon-btn {
+    @apply relative z-10 inline-flex h-8 w-8 items-center justify-center rounded-lg border-2 border-ink bg-surface text-ink shadow-stamp-sm transition-[transform,box-shadow,background-color] duration-150 hover:bg-butter hover:text-ink-fixed active:translate-x-[2px] active:translate-y-[2px] active:shadow-stamp-none disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-surface disabled:hover:text-ink;
+  }
+
+  /* ---------- 标签 / 胶囊 ---------- */
+  .stamp-tag {
+    @apply inline-flex items-center gap-1 rounded-full border-2 border-ink px-2.5 py-0.5 text-xs font-bold;
+  }
+
+  /* ---------- 表单控件 ---------- */
+  .stamp-input {
+    @apply w-full rounded-lg border-2 border-ink bg-page px-3 py-2 text-sm text-ink placeholder:text-ink-tertiary shadow-stamp-sm;
+  }
+
+  /* focus：投影变大 + orange ring，与参考站实测一致。 */
+  .stamp-input:focus,
+  .stamp-btn:focus-visible,
+  .stamp-card-interactive:focus-visible,
+  .stamp-icon-btn:focus-visible {
+    outline: 2px solid #F97316;
+    outline-offset: 2px;
+    box-shadow: 6px 6px 0 0 var(--stamp-color);
+  }
+
+  .stamp-label {
+    @apply mb-1 block text-xs font-bold uppercase tracking-[0.08em] text-ink-secondary;
+  }
+
+  /* ---------- 章节大号序号（参考站的 01 / 02 手法） ---------- */
+  .stamp-index {
+    @apply font-mono text-3xl font-semibold leading-none tabular-nums text-ink-tertiary md:text-4xl;
+  }
+
+  /* 卡片整卡可点（链接铺满卡片），键盘聚焦时给整张卡片加 ring。 */
+  .stamp-card a:focus-visible {
+    outline: 2px solid #F97316;
+    outline-offset: -4px;
+    border-radius: 1rem;
+  }
+}
+
+/* 数字统一等宽，避免计数变化时抖动。 */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 细滚动条，避免横向胶囊条出现系统默认的粗滚动条。 */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

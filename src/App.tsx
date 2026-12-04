@@ -1,0 +1,439 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FAVORITES_SECTION_ID, SEARCH_DEBOUNCE_MS } from './constants';
+import { BookmarkForm } from './components/BookmarkForm';
+import { CategoryManager } from './components/CategoryManager';
+import { ConfirmDialog } from './components/ConfirmDialog';
+import { ExplorePage } from './components/ExplorePage';
+import { HomeHero } from './components/HomeHero';
+import { HomeSections } from './components/HomeSections';
+import { ImportExport } from './components/ImportExport';
+import { RankPage } from './components/RankPage';
+import { SettingsPage } from './components/SettingsPage';
+import { TagsPage } from './components/TagsPage';
+import { Toast } from './components/Toast';
+import { TopNav } from './components/TopNav';
+import { useRoute } from './router/useRoute';
+import { useBookmarks } from './store/useBookmarks';
+import { useTheme } from './store/useTheme';
+import type { Bookmark, BookmarkInput, RouteName, SortMode, ToastItem } from './types';
+import { createId } from './utils/id';
+
+const TOAST_TIMEOUT_MS = 3200;
+const MAX_VISIBLE_TOASTS = 3;
+
+export default function App() {
+  const {
+    store,
+    categories,
+    rootCategories,
+    childrenByParentId,
+    bookmarks,
+    categoryNameById,
+    countByCategoryId,
+    countByTag,
+    tags,
+    totalVisits,
+    favoriteCount,
+    persistError,
+    addBookmark,
+    updateBookmark,
+    deleteBookmark,
+    toggleFavorite,
+    recordVisit,
+    addCategory,
+    renameCategory,
+    deleteCategory,
+    replaceStore,
+    resetToSeed,
+  } = useBookmarks();
+  const { theme, toggleTheme } = useTheme();
+  const { route, navigate, patch } = useRoute();
+
+  const [query, setQuery] = useState(route.query);
+  const [debouncedQuery, setDebouncedQuery] = useState(route.query);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const [isFormOpen, setIsFormOpen] = useState(false);
+  const [editing, setEditing] = useState<Bookmark | null>(null);
+  const [isCategoryManagerOpen, setIsCategoryManagerOpen] = useState(false);
+  const [isImportExportOpen, setIsImportExportOpen] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<Bookmark | null>(null);
+
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const isAnyModalOpen =
+    isFormOpen || isCategoryManagerOpen || isImportExportOpen || pendingDelete !== null;
+
+  const notify = useCallback((message: string, tone: ToastItem['tone'] = 'info') => {
+    const id = createId('toast');
+    setToasts((prev) => [...prev.slice(-(MAX_VISIBLE_TOASTS - 1)), { id, message, tone }]);
+    window.setTimeout(() => {
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+    }, TOAST_TIMEOUT_MS);
+  }, []);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  // 落盘失败 / 本地数据损坏等持久层事件统一在这里提示，覆盖所有写操作路径。
+  // 用 seq 去重：StrictMode 下 effect 会跑两次，否则同一条错误会弹两个 toast。
+  const notifiedSeqRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (persistError && notifiedSeqRef.current !== persistError.seq) {
+      notifiedSeqRef.current = persistError.seq;
+      notify(persistError.message, persistError.tone);
+    }
+  }, [persistError, notify]);
+
+  /**
+   * 侧栏「已收藏」筛选项是否生效。
+   *
+   * 它用伪分类 id `__favorites__` 写进 URL 的 category 参数，刷新后保持；
+   * 生效时跨全部分类只看 favorite === true 的收藏，分类树的选中/展开状态整体让位。
+   */
+  const isFavoritesActive = route.category === FAVORITES_SECTION_ID;
+
+  /**
+   * 当前生效的一级分类 id。
+   *
+   * URL 没指定（或指定的分类已不存在）时落到第一个一级分类：
+   * 需求要求刷新后默认选中第一个分类（AI 工具），而不是「全部」。
+   * 「已收藏」生效时返回空串：分类树不需要、也不应该同时高亮某个分类。
+   */
+  const activeRootId = useMemo(() => {
+    if (isFavoritesActive) {
+      return '';
+    }
+    if (route.category && rootCategories.some((category) => category.id === route.category)) {
+      return route.category;
+    }
+    return rootCategories[0]?.id ?? '';
+  }, [route.category, rootCategories, isFavoritesActive]);
+
+  /** 当前生效的二级分类 id：必须属于当前一级分类，否则视为未选。 */
+  const activeSubId = useMemo(() => {
+    if (!route.sub || isFavoritesActive) {
+      return '';
+    }
+    const siblings = childrenByParentId.get(activeRootId) ?? [];
+    return siblings.some((category) => category.id === route.sub) ? route.sub : '';
+  }, [route.sub, activeRootId, childrenByParentId, isFavoritesActive]);
+
+  // 路由里的 q 变化时同步到本地输入框（例如从首页回车跳转到探索页）。
+  useEffect(() => {
+    if (route.query !== query && route.name === 'explore') {
+      setQuery(route.query);
+    }
+    // 只在路由 query 变化时同步，避免打断用户正在输入的内容。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [route.query, route.name]);
+
+  // 搜索防抖：输入框立刻回显，过滤延后执行，避免每敲一个字符都全量重算。
+  useEffect(() => {
+    if (query === '') {
+      setDebouncedQuery('');
+      return;
+    }
+    const timer = window.setTimeout(() => setDebouncedQuery(query), SEARCH_DEBOUNCE_MS);
+    return () => window.clearTimeout(timer);
+  }, [query]);
+
+  // 全局快捷键：/ 或 Ctrl/Cmd+K 聚焦搜索；Esc 清空搜索（有弹窗时让位给弹窗）。
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (isAnyModalOpen) {
+        return;
+      }
+      const target = event.target as HTMLElement | null;
+      const isEditable =
+        !!target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      const focusSearch = () => {
+        // 搜索框只在首页与探索页存在：不在这些页面时先跳到探索页。
+        if (route.name !== 'home' && route.name !== 'explore') {
+          navigate({ name: 'explore' });
+          return;
+        }
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      };
+
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        focusSearch();
+        return;
+      }
+      if (event.key === '/' && !isEditable) {
+        event.preventDefault();
+        focusSearch();
+        return;
+      }
+      if (event.key === 'Escape' && query) {
+        setQuery('');
+        if (route.name === 'explore') {
+          patch({ query: '' });
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isAnyModalOpen, query, route.name, navigate, patch]);
+
+  const normalizedQuery = debouncedQuery.trim().toLowerCase();
+
+  /**
+   * 探索页的筛选 + 搜索 + 排序结果。
+   *
+   * 选中一级分类时包含它自己和它下面所有二级分类的收藏；
+   * 选中二级分类时只含该二级分类；
+   * 选中「已收藏」时跨全部分类只看 favorite === true 的收藏。
+   */
+  const exploredBookmarks = useMemo(() => {
+    let scoped: Bookmark[];
+    if (isFavoritesActive) {
+      scoped = bookmarks.filter((bookmark) => bookmark.favorite);
+    } else {
+      const subIds = new Set((childrenByParentId.get(activeRootId) ?? []).map((c) => c.id));
+      scoped = bookmarks.filter((bookmark) =>
+        activeSubId
+          ? bookmark.categoryId === activeSubId
+          : bookmark.categoryId === activeRootId || subIds.has(bookmark.categoryId),
+      );
+    }
+
+    const searched = normalizedQuery
+      ? scoped.filter((bookmark) => {
+          const categoryName = categoryNameById.get(bookmark.categoryId) ?? '';
+          return (
+            bookmark.name.toLowerCase().includes(normalizedQuery) ||
+            bookmark.description.toLowerCase().includes(normalizedQuery) ||
+            bookmark.url.toLowerCase().includes(normalizedQuery) ||
+            categoryName.toLowerCase().includes(normalizedQuery) ||
+            bookmark.tags.some((tag) => tag.toLowerCase().includes(normalizedQuery))
+          );
+        })
+      : scoped;
+
+    // 同访问次数时用 order 兜底，保证排序稳定、不会因数据变化而跳动。
+    return [...searched].sort((a, b) =>
+      route.sort === 'visits-asc'
+        ? a.visits - b.visits || a.order - b.order
+        : b.visits - a.visits || a.order - b.order,
+    );
+  }, [
+    bookmarks,
+    isFavoritesActive,
+    activeRootId,
+    activeSubId,
+    childrenByParentId,
+    normalizedQuery,
+    categoryNameById,
+    route.sort,
+  ]);
+
+  const handleNavigate = useCallback(
+    (name: RouteName) => {
+      navigate({ name, query: name === 'explore' ? query : '' });
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    },
+    [navigate, query],
+  );
+
+  const handleQueryChange = useCallback(
+    (value: string) => {
+      setQuery(value);
+      if (route.name === 'explore') {
+        patch({ query: value });
+      }
+    },
+    [route.name, patch],
+  );
+
+  /** 首页搜索框回车：带着关键词跳到探索页。 */
+  const handleSubmitSearch = useCallback(() => {
+    navigate({ name: 'explore', query, category: '', sub: '' });
+  }, [navigate, query]);
+
+  const handleSelectTag = useCallback(
+    (tag: string) => {
+      // 标签是跨分类的聚合视图：跳到探索页后用搜索匹配该标签。
+      navigate({ name: 'explore', query: tag, category: '', sub: '' });
+      setQuery(tag);
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    },
+    [navigate],
+  );
+
+  const handleSortChange = useCallback((mode: SortMode) => patch({ sort: mode }), [patch]);
+
+  /** 选中侧栏「已收藏」：用伪分类 id 写进 URL，刷新后保持。 */
+  const handleSelectFavorites = useCallback(
+    () => patch({ category: FAVORITES_SECTION_ID, sub: '' }),
+    [patch],
+  );
+
+  const openCreateForm = useCallback(() => {
+    setEditing(null);
+    setIsFormOpen(true);
+  }, []);
+
+  const handleRequestDelete = useCallback((bookmark: Bookmark) => {
+    setPendingDelete(bookmark);
+  }, []);
+
+  const handleToggleFavorite = useCallback(
+    (bookmark: Bookmark) => {
+      // 失败时 persistError 会统一弹错误提示，这里不需要额外处理。
+      toggleFavorite(bookmark.id);
+    },
+    [toggleFavorite],
+  );
+
+  /** 返回 false 表示保存失败，表单据此保持打开。 */
+  const handleFormSubmit = useCallback(
+    (input: BookmarkInput): boolean => {
+      const saved = editing ? updateBookmark(editing.id, input) : addBookmark(input);
+      if (!saved) {
+        return false;
+      }
+      notify(editing ? `已更新「${input.name}」` : `已添加「${input.name}」`, 'success');
+      setEditing(null);
+      return true;
+    },
+    [addBookmark, editing, notify, updateBookmark],
+  );
+
+  const handleConfirmDelete = useCallback(() => {
+    if (!pendingDelete) {
+      return;
+    }
+    if (deleteBookmark(pendingDelete.id)) {
+      notify(`已删除「${pendingDelete.name}」`, 'info');
+      setPendingDelete(null);
+    }
+    // 失败时保留确认弹窗，persistError 提示会说明原因。
+  }, [deleteBookmark, notify, pendingDelete]);
+
+  const cardHandlers = {
+    onToggleFavorite: handleToggleFavorite,
+    onDelete: handleRequestDelete,
+    onVisit: recordVisit,
+  };
+
+  return (
+    <div className="min-h-screen bg-page text-ink">
+      <TopNav
+        activeRoute={route.name}
+        onNavigate={handleNavigate}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+      />
+
+      {route.name === 'home' && (
+        <>
+          <HomeHero
+            query={query}
+            onQueryChange={handleQueryChange}
+            onSubmitSearch={handleSubmitSearch}
+            searchInputRef={searchInputRef}
+            totalCount={bookmarks.length}
+            totalVisits={totalVisits}
+            categoryCount={rootCategories.length}
+            tagCount={tags.length}
+          />
+          <HomeSections />
+        </>
+      )}
+
+      {route.name === 'explore' && (
+        <ExplorePage
+          bookmarks={exploredBookmarks}
+          rootCategories={rootCategories}
+          childrenByParentId={childrenByParentId}
+          countByCategoryId={countByCategoryId}
+          activeRootId={activeRootId}
+          activeSubId={activeSubId}
+          isFavoritesActive={isFavoritesActive}
+          favoriteCount={favoriteCount}
+          sortMode={route.sort}
+          query={query}
+          onQueryChange={handleQueryChange}
+          onSelectRoot={(id) => patch({ category: id, sub: '' })}
+          onSelectSub={(id) => patch({ sub: id })}
+          onSelectFavorites={handleSelectFavorites}
+          onSortChange={handleSortChange}
+          onAddBookmark={openCreateForm}
+          totalCount={bookmarks.length}
+          totalVisits={totalVisits}
+          categoryCount={rootCategories.length}
+          tagCount={tags.length}
+          {...cardHandlers}
+        />
+      )}
+
+      {route.name === 'rank' && <RankPage bookmarks={bookmarks} {...cardHandlers} />}
+
+      {route.name === 'tags' && (
+        <TagsPage tags={tags} countByTag={countByTag} onSelectTag={handleSelectTag} />
+      )}
+
+      {route.name === 'settings' && (
+        <SettingsPage
+          store={store}
+          categories={categories}
+          countByCategoryId={countByCategoryId}
+          tagCount={tags.length}
+          onOpenCategoryManager={() => setIsCategoryManagerOpen(true)}
+          onOpenImportExport={() => setIsImportExportOpen(true)}
+        />
+      )}
+
+      <BookmarkForm
+        isOpen={isFormOpen}
+        initial={editing}
+        categories={categories}
+        knownTags={tags}
+        onSubmit={handleFormSubmit}
+        onClose={() => {
+          setIsFormOpen(false);
+          setEditing(null);
+        }}
+      />
+
+      <CategoryManager
+        isOpen={isCategoryManagerOpen}
+        categories={categories}
+        countByCategoryId={countByCategoryId}
+        onAdd={addCategory}
+        onRename={renameCategory}
+        onDelete={deleteCategory}
+        onClose={() => setIsCategoryManagerOpen(false)}
+      />
+
+      <ImportExport
+        isOpen={isImportExportOpen}
+        store={store}
+        onReplaceStore={replaceStore}
+        onResetSeed={resetToSeed}
+        onNotify={notify}
+        onClose={() => setIsImportExportOpen(false)}
+      />
+
+      <ConfirmDialog
+        isOpen={pendingDelete !== null}
+        title="删除收藏"
+        description={
+          pendingDelete ? `确定要删除「${pendingDelete.name}」吗？此操作无法撤销。` : ''
+        }
+        confirmLabel="确认删除"
+        onConfirm={handleConfirmDelete}
+        onCancel={() => setPendingDelete(null)}
+      />
+
+      <Toast items={toasts} onDismiss={dismissToast} />
+    </div>
+  );
+}
