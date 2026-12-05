@@ -14,9 +14,28 @@ import { Toast } from './components/Toast';
 import { TopNav } from './components/TopNav';
 import { useRoute } from './router/useRoute';
 import { useBookmarks } from './store/useBookmarks';
+import { useMasteredWords } from './store/useMasteredWords';
 import { useTheme } from './store/useTheme';
-import type { Bookmark, BookmarkInput, RouteName, SortMode, ToastItem } from './types';
+import type {
+  Bookmark,
+  BookmarkInput,
+  BookmarkStore,
+  RouteName,
+  SnapshotMeta,
+  SnapshotReason,
+  SortMode,
+  ToastItem,
+} from './types';
 import { createId } from './utils/id';
+import { isPristineSeedStore } from './utils/seed';
+import {
+  cleanupOrphanSnapshots,
+  createSnapshot,
+  deleteSnapshot,
+  isSnapshotSupported,
+  readSnapshot,
+  readSnapshotIndex,
+} from './utils/snapshot';
 
 const TOAST_TIMEOUT_MS = 3200;
 const MAX_VISIBLE_TOASTS = 3;
@@ -40,13 +59,21 @@ export default function App() {
     deleteBookmark,
     toggleFavorite,
     recordVisit,
+    bulkMove,
+    bulkDelete,
+    bulkSetFavorite,
     addCategory,
     renameCategory,
     deleteCategory,
     replaceStore,
     resetToSeed,
   } = useBookmarks();
-  const { theme, toggleTheme } = useTheme();
+  const { theme, toggleTheme, getTheme, applyTheme } = useTheme();
+  const {
+    getMastered,
+    replaceMastered,
+    persistError: wordsPersistError,
+  } = useMasteredWords();
   const { route, navigate, patch } = useRoute();
 
   const [query, setQuery] = useState(route.query);
@@ -83,6 +110,17 @@ export default function App() {
       notify(persistError.message, persistError.tone);
     }
   }, [persistError, notify]);
+
+  // 单词进度的落盘失败同样必须提示：它是长期积累的资产，不是「丢了也无所谓」的统计。
+  // 早期实现把失败记在一个从未被消费的布尔值里，用户点「已掌握」后毫无反馈，
+  // 等于静默丢数据。同样用 seq 去重，避免 StrictMode 下重复弹两次。
+  const notifiedWordsSeqRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (wordsPersistError && notifiedWordsSeqRef.current !== wordsPersistError.seq) {
+      notifiedWordsSeqRef.current = wordsPersistError.seq;
+      notify(wordsPersistError.message, wordsPersistError.tone);
+    }
+  }, [wordsPersistError, notify]);
 
   /**
    * 侧栏「已收藏」筛选项是否生效。
