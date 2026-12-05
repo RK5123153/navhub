@@ -508,22 +508,87 @@ export function useBookmarks() {
 
   /**
    * 记录一次访问：次数 +1 并更新时间戳。
-   * 用 commitQuietly：访问统计丢了无所谓，不能因此打断用户的点击流程。
+   *
+   * 只在内存里累加，延迟合并落盘（见 flushVisits）。这样 5000 条库下每次点击
+   * 不再触发 1MB 的序列化与写盘，界面不会卡顿。
    */
   const recordVisit = useCallback(
-    (id: string): boolean => {
+    (id: string): void => {
+      const pending = pendingVisitsRef.current;
+      pending.set(id, (pending.get(id) ?? 0) + 1);
+      scheduleFlush();
+    },
+    [scheduleFlush],
+  );
+
+  /**
+   * 批量移动到指定分类。
+   *
+   * 导入上千条书签后只能逐条整理等于无法维护，因此这是大库用户的刚需。
+   */
+  const bulkMove = useCallback(
+    (ids: string[], categoryId: string): boolean => {
+      if (ids.length === 0) {
+        return true;
+      }
       const prev = storeRef.current;
-      const now = Date.now();
-      return commitQuietly({
-        ...prev,
-        bookmarks: prev.bookmarks.map((bookmark) =>
-          bookmark.id === id
-            ? { ...bookmark, visits: bookmark.visits + 1, lastVisitedAt: now }
-            : bookmark,
+      if (!prev.categories.some((category) => category.id === categoryId)) {
+        return false;
+      }
+      const target = new Set(ids);
+      // 先落盘待处理的访问计数，避免这次移动把它们覆盖掉。
+      flushVisits();
+      const current = storeRef.current;
+      return commit({
+        ...current,
+        bookmarks: reindexBookmarks(
+          current.bookmarks.map((bookmark) =>
+            target.has(bookmark.id) ? { ...bookmark, categoryId } : bookmark,
+          ),
         ),
       });
     },
-    [commitQuietly],
+    [commit, flushVisits],
+  );
+
+  /** 批量删除。 */
+  const bulkDelete = useCallback(
+    (ids: string[]): boolean => {
+      if (ids.length === 0) {
+        return true;
+      }
+      flushVisits();
+      const current = storeRef.current;
+      const target = new Set(ids);
+      return commit({
+        ...current,
+        bookmarks: reindexBookmarks(
+          current.bookmarks.filter((bookmark) => !target.has(bookmark.id)),
+        ),
+      });
+    },
+    [commit, flushVisits],
+  );
+
+  /** 批量设置常用标记。 */
+  const bulkSetFavorite = useCallback(
+    (ids: string[], favorite: boolean): boolean => {
+      if (ids.length === 0) {
+        return true;
+      }
+      flushVisits();
+      const current = storeRef.current;
+      const target = new Set(ids);
+      return commit({
+        ...current,
+        bookmarks: reindexBookmarks(
+          current.bookmarks.map((bookmark) =>
+            target.has(bookmark.id) ? { ...bookmark, favorite } : bookmark,
+          ),
+        ),
+      });
+    },
+    [commit, flushVisits],
   );
 
   /**
@@ -680,6 +745,9 @@ export function useBookmarks() {
     toggleFavorite,
     moveBookmark,
     recordVisit,
+    bulkMove,
+    bulkDelete,
+    bulkSetFavorite,
     addCategory,
     renameCategory,
     deleteCategory,
