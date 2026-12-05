@@ -1,19 +1,26 @@
 import { Download, Settings as SettingsIcon } from 'lucide-react';
-import type { BookmarkStore, Category } from '../types';
+import type { BookmarkStore, Category, SnapshotMeta, ToastItem } from '../types';
+import { DataSafetyPanel } from './DataSafetyPanel';
 
 interface SettingsPageProps {
   store: BookmarkStore;
   categories: Category[];
   countByCategoryId: Map<string, number>;
   tagCount: number;
+  snapshots: SnapshotMeta[];
+  snapshotSupported: boolean;
   onOpenCategoryManager: () => void;
   onOpenImportExport: () => void;
+  onCreateManualSnapshot: () => void;
+  onRollback: (meta: SnapshotMeta) => void;
+  onDeleteSnapshot: (key: string) => void;
+  onNotify: (message: string, tone: ToastItem['tone']) => void;
 }
 
 /**
- * 设置页：把「分类管理」「导入导出」这两个低频功能收在这里。
+ * 设置页：分类管理、导入导出、数据安全。
  *
- * 入口独立成页而不是留在顶栏：这两个功能低频且会打断浏览，
+ * 入口独立成页而不是留在顶栏：这些功能低频且会打断浏览，
  * 放顶栏会持续占用视觉注意力。
  */
 export function SettingsPage({
@@ -21,8 +28,14 @@ export function SettingsPage({
   categories,
   countByCategoryId,
   tagCount,
+  snapshots,
+  snapshotSupported,
   onOpenCategoryManager,
   onOpenImportExport,
+  onCreateManualSnapshot,
+  onRollback,
+  onDeleteSnapshot,
+  onNotify,
 }: SettingsPageProps) {
   const totalVisits = store.bookmarks.reduce((sum, item) => sum + item.visits, 0);
 
@@ -92,18 +105,18 @@ export function SettingsPage({
       </section>
 
       {/* 导入导出 */}
-      <section className="stamp-card p-5">
+      <section className="stamp-card mb-5 p-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
             <h2 className="text-lg font-extrabold">导入 / 导出</h2>
             <p className="mt-1 text-sm text-ink-secondary">
-              导出 JSON 备份，或从 JSON / 浏览器书签 HTML 导入。数据只存在本机浏览器，
-              换设备或清缓存前请先导出备份。
+              导出完整备份，或从备份文件 / 浏览器书签 HTML 导入。
+              导入前会先给你看清单，确认后才会写入。
             </p>
           </div>
           <button
             type="button"
-            className="stamp-btn stamp-btn-ghost shrink-0"
+            className="stamp-btn stamp-btn-primary shrink-0"
             onClick={onOpenImportExport}
           >
             <Download className="h-4 w-4" />
@@ -111,6 +124,17 @@ export function SettingsPage({
           </button>
         </div>
       </section>
+
+      {/* 数据安全 */}
+      <DataSafetyPanel
+        store={store}
+        snapshots={snapshots}
+        snapshotSupported={snapshotSupported}
+        onCreateManualSnapshot={onCreateManualSnapshot}
+        onRollback={onRollback}
+        onDeleteSnapshot={onDeleteSnapshot}
+        onNotify={onNotify}
+      />
     </div>
   );
 }

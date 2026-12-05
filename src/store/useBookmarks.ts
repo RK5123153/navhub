@@ -115,7 +115,7 @@ function computeInitialStore(): BootResult {
     return {
       store: seed,
       notice: makeNotice(
-        `本地数据已损坏，已回退到示例数据；原始数据已备份到 ${CORRUPT_STORAGE_KEY}。`,
+        '本地数据已损坏，已回退到示例数据。原始数据已保留，可在「设置 → 数据安全」里下载抢救。',
         'error',
       ),
     };

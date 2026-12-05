@@ -84,10 +84,23 @@ export default function App() {
   const [isCategoryManagerOpen, setIsCategoryManagerOpen] = useState(false);
   const [isImportExportOpen, setIsImportExportOpen] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<Bookmark | null>(null);
+  const [pendingRollback, setPendingRollback] = useState<SnapshotMeta | null>(null);
+  const [snapshots, setSnapshots] = useState<SnapshotMeta[]>(() => readSnapshotIndex());
+  /**
+   * 备份恢复带回了「已看过引导」时置为 true。
+   *
+   * 引导是否显示只由 `showOnboarding` 决定，而它初始只算一次；从备份恢复一个
+   * 「已看过引导」的状态时必须立刻隐藏，否则用户刚恢复完就被重新塞一遍新手引导。
+   */
+  const [onboardingRestored, setOnboardingRestored] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const isAnyModalOpen =
-    isFormOpen || isCategoryManagerOpen || isImportExportOpen || pendingDelete !== null;
+    isFormOpen ||
+    isCategoryManagerOpen ||
+    isImportExportOpen ||
+    pendingDelete !== null ||
+    pendingRollback !== null;
 
   const notify = useCallback((message: string, tone: ToastItem['tone'] = 'info') => {
     const id = createId('toast');
@@ -97,6 +110,91 @@ export default function App() {
     }, TOAST_TIMEOUT_MS);
   }, []);
 
+  const refreshSnapshots = useCallback(() => setSnapshots(readSnapshotIndex()), []);
+
+  // 启动时清掉孤儿快照（索引写失败会留下用户永远看不到也删不掉的键）。
+  useEffect(() => {
+    cleanupOrphanSnapshots();
+    refreshSnapshots();
+  }, [refreshSnapshots]);
+
+  /** 存一份撤销点。存不成不阻塞操作，但会如实告知用户。 */
+  const handleCreateSnapshot = useCallback(
+    async (reason: SnapshotReason): Promise<SnapshotMeta | null> => {
+      const meta = await createSnapshot(store, reason);
+      refreshSnapshots();
+      return meta;
+    },
+    [store, refreshSnapshots],
+  );
+
+  const handleCreateManualSnapshot = useCallback(async () => {
+    const meta = await handleCreateSnapshot('manual');
+    notify(meta ? '已保存撤销点' : '保存撤销点失败：存储空间不足或浏览器不支持。', meta ? 'success' : 'error');
+  }, [handleCreateSnapshot, notify]);
+
+  const handleDeleteSnapshot = useCallback(
+    (key: string) => {
+      deleteSnapshot(key);
+      refreshSnapshots();
+      notify('已删除撤销点', 'info');
+    },
+    [refreshSnapshots, notify],
+  );
+
+  /** 回滚前自己也要先存一份：防止回滚错了反而丢掉当前状态。 */
+  const handleConfirmRollback = useCallback(async () => {
+    if (!pendingRollback) {
+      return;
+    }
+    const target = await readSnapshot(pendingRollback);
+    if (!target) {
+      notify('这个撤销点已损坏或不存在，无法回滚。', 'error');
+      setPendingRollback(null);
+      return;
+    }
+    await handleCreateSnapshot('before-import');
+    if (!replaceStore(target)) {
+      setPendingRollback(null);
+      return;
+    }
+    setPendingRollback(null);
+    notify(`已回滚到 ${new Date(pendingRollback.createdAt).toLocaleString('zh-CN')} 的状态`, 'success');
+  }, [pendingRollback, handleCreateSnapshot, replaceStore, notify]);
+
+  /**
+   * 从备份恢复：写回 store，并按备份里的字段恢复主题与单词进度。
+   *
+   * 备份覆盖全部数据资产，因此恢复也必须覆盖全部——只恢复 store 的话，
+   * 用户导出的「完整备份」在恢复时只生效一半，会以为备份功能有缺陷。
+   */
+  const handleRestoreBackup = useCallback(
+    (
+      next: BookmarkStore,
+      theme: 'light' | 'dark' | null,
+      words: string[] | null,
+      onboardingSeen: boolean | null,
+    ): boolean => {
+      if (!replaceStore(next)) {
+        return false;
+      }
+      // 备份里缺失的字段保持当前值不变：否则导入一份只含 store 的文件
+      // 会把用户的主题与单词进度清空。
+      if (theme !== null) {
+        applyTheme(theme);
+      }
+      if (words !== null) {
+        replaceMastered(words);
+      }
+      // 「已看过引导」也是用户偏好：恢复它，否则换设备后会被重新塞一遍新手引导。
+      if (onboardingSeen !== null) {
+        setOnboardingSeen(onboardingSeen);
+        setOnboardingRestored(onboardingSeen);
+      }
+      return true;
+    },
+    [replaceStore, applyTheme, replaceMastered],
+  );
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
@@ -424,8 +522,14 @@ export default function App() {
           categories={categories}
           countByCategoryId={countByCategoryId}
           tagCount={tags.length}
+          snapshots={snapshots}
+          snapshotSupported={isSnapshotSupported()}
           onOpenCategoryManager={() => setIsCategoryManagerOpen(true)}
           onOpenImportExport={() => setIsImportExportOpen(true)}
+          onCreateManualSnapshot={handleCreateManualSnapshot}
+          onRollback={(meta) => setPendingRollback(meta)}
+          onDeleteSnapshot={handleDeleteSnapshot}
+          onNotify={notify}
         />
       )}
 
@@ -469,6 +573,19 @@ export default function App() {
         confirmLabel="确认删除"
         onConfirm={handleConfirmDelete}
         onCancel={() => setPendingDelete(null)}
+      />
+
+      <ConfirmDialog
+        isOpen={pendingRollback !== null}
+        title="回滚到这个撤销点"
+        description={
+          pendingRollback
+            ? `将把数据恢复到 ${new Date(pendingRollback.createdAt).toLocaleString('zh-CN')} 的状态（${pendingRollback.bookmarkCount} 个收藏）。当前状态会先自动存一份撤销点，所以回滚错了还能再回来。`
+            : ''
+        }
+        confirmLabel="确认回滚"
+        onConfirm={handleConfirmRollback}
+        onCancel={() => setPendingRollback(null)}
       />
 
       <Toast items={toasts} onDismiss={dismissToast} />
