@@ -8,6 +8,17 @@
       name="description"
       content="新粗野主义风格的个人网页收藏导航站：分类整理、实时搜索、一键新增，数据保存在本地浏览器。"
     />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <meta name="theme-color" content="#F4D35E" />
+    <!-- iOS 主屏幕应用：这几个标签缺了的话图标会变成网页截图，且不会以全屏应用方式打开 -->
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="拾页" />
+    <!--
+      apple-touch-icon 必须是 PNG：iOS 不认 SVG，缺了它会用页面截图当图标。
+      180x180 是 iPhone 的标准尺寸；Android 走 manifest 里的 192/512。
+    -->
+    <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
     <link
       rel="icon"
       href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><rect x='4' y='4' width='92' height='92' rx='20' fill='%23F4D35E' stroke='%23241C15' stroke-width='8'/><text x='50' y='70' font-size='54' font-family='sans-serif' font-weight='800' text-anchor='middle' fill='%23241C15'>N</text></svg>"

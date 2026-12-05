@@ -3,6 +3,7 @@ node_modules/
 
 # 构建产物
 dist/
+docs/
 
 # Vite 依赖预构建缓存
 .vite/
