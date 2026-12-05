@@ -377,9 +377,28 @@ export function useBookmarks() {
     return bounds;
   }, [bookmarks]);
 
+  /**
+   * 新增收藏。
+   *
+   * 超过软上限 MAX_BOOKMARKS 时拒绝并给出提示——但**只拦界面上手点的**，
+   * 导入走的是 MAX_BOOKMARKS_HARD 与容量校验，因此已经导入 6000 条的用户
+   * 不会因为手点一条就被永久锁死。
+   *
+   * 旧实现完全不校验条数，而导入时强制卡上限，导致「攒到 2001 条 → 导出成功 →
+   * 换电脑导入直接被拒」的往返断裂。这是必须修的 bug。
+   */
   const addBookmark = useCallback(
     (input: BookmarkInput): boolean => {
       const prev = storeRef.current;
+      if (prev.bookmarks.length >= MAX_BOOKMARKS) {
+        setPersistError(
+          makeNotice(
+            `收藏数量已达建议上限 ${MAX_BOOKMARKS} 条。请先整理或删除一些收藏再添加。`,
+            'error',
+          ),
+        );
+        return false;
+      }
       const siblings = prev.bookmarks.filter(
         (bookmark) => bookmark.categoryId === input.categoryId && bookmark.favorite === false,
       );
