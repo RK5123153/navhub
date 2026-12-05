@@ -3,11 +3,11 @@
  *
  * v1 → v2：Bookmark 新增 tags / lastVisitedAt。
  * v2 → v3：Category 新增 parentId（支持两级分类）；移除 platforms 字段。
- * 迁移在 parseStoreJson 里完成：缺失字段用默认值补齐，旧数据无需任何手工处理。
+ * 缺失字段由 parseStoreJson 用默认值补齐，因此旧结构的数据无需任何手工处理。
  */
 export const STORE_VERSION = 3;
 
-/** localStorage 键。保持 v1 不变：这样老用户的数据能被新版本直接读到并迁移。 */
+/** localStorage 键。 */
 export const STORE_STORAGE_KEY = "navhub.store.v1";
 /** 本地数据损坏时，原始字符串备份到这里，绝不直接丢弃用户数据。 */
 export const CORRUPT_STORAGE_KEY = "navhub.store.v1.corrupt";

@@ -44,8 +44,8 @@ function makeNotice(message: string, tone: BootNotice['tone']): BootNotice {
 }
 
 /**
- * 读出原始串里的 version 字段，用于判断是否需要把迁移结果写回磁盘。
- * 解析失败一律当作「需要迁移」：parseStoreJson 能成功说明结构可用，
+ * 读出原始串里的 version 字段，用于判断是否需要把补齐结果写回磁盘。
+ * 解析失败一律当作「需要写回」：parseStoreJson 能成功说明结构可用，
  * 此时写回是安全的；解析失败会走外层 catch，不会走到这里。
  */
 function readStoredVersion(raw: string): number {
@@ -92,9 +92,9 @@ function computeInitialStore(): BootResult {
   try {
     // 本地数据不做上限校验：用户既有的大数据不应在下次打开时被误判为非法。
     const store = parseStoreJson(raw);
-    // 版本落后说明这是升级前存的数据：parseStoreJson 已在内存里补齐新字段，
-    // 但磁盘上仍是旧结构。不写回的话，用户导出备份或下次读盘时新字段仍是缺失的，
-    // 迁移等于没做。写回失败（配额满）也不影响本次使用，内存数据已经是对的。
+    // 版本落后说明磁盘上仍是旧结构：parseStoreJson 已在内存里补齐新字段，
+    // 但不写回的话，用户导出备份或下次读盘时新字段仍是缺失的。
+    // 写回失败（配额满）也不影响本次使用，内存数据已经是对的。
     if (store.version > readStoredVersion(raw)) {
       writeStore(store);
     }
