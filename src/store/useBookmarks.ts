@@ -1,16 +1,19 @@
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CORRUPT_STORAGE_KEY,
+  MAX_BOOKMARKS,
   MAX_TAGS_PER_BOOKMARK,
   PERSIST_ERROR_MESSAGE,
   STORE_STORAGE_KEY,
   UNCATEGORIZED_ID,
+  VISIT_FLUSH_DEBOUNCE_MS,
 } from '../constants';
 import { createSeedStore } from '../data/seed';
 import type { Bookmark, BookmarkInput, BookmarkStore, Category } from '../types';
 import { createId } from '../utils/id';
 import { parseStoreJson } from '../utils/parse';
 import { getGroupKey, reindexBookmarks } from '../utils/sort';
+import { writeRaw } from '../utils/storage';
 import { normalizeUrl } from '../utils/url';
 
 /** 启动阶段需要告知用户的事件（数据损坏回退 / 存储不可用）。 */
@@ -28,12 +31,7 @@ interface BootResult {
 
 /** 写入 localStorage；失败（配额超限 / 隐私模式）返回 false，由调用方决定如何提示。 */
 function writeStore(next: BookmarkStore): boolean {
-  try {
-    window.localStorage.setItem(STORE_STORAGE_KEY, JSON.stringify(next));
-    return true;
-  } catch {
-    return false;
-  }
+  return writeRaw(STORE_STORAGE_KEY, JSON.stringify(next));
 }
 
 let bootSeq = 0;
@@ -187,6 +185,16 @@ export function useBookmarks() {
   const [persistError, setPersistError] = useState<BootNotice | null>(boot.notice);
   const storeRef = useRef<BookmarkStore>(boot.store);
 
+  /**
+   * 访问计数的待落盘增量。
+   *
+   * 每次点击都全量序列化写盘在 5000 条库下要 15-35ms（JSON.stringify 约 4ms +
+   * setItem 1MB 写入约 10-30ms），低端机更糟。访问计数是「丢了也无所谓」的数据，
+   * 因此只在内存里累加，延迟合并落盘。
+   */
+  const pendingVisitsRef = useRef<Map<string, number>>(new Map());
+  const flushTimerRef = useRef<number | null>(null);
+
   const commit = useCallback((next: BookmarkStore): boolean => {
     if (!writeStore(next)) {
       setPersistError(makeNotice(PERSIST_ERROR_MESSAGE, 'error'));
@@ -198,17 +206,66 @@ export function useBookmarks() {
   }, []);
 
   /**
-   * 静默提交：用于访问计数这类"丢了也无所谓"的写操作。
-   * 落盘失败时不改内存状态、也不弹错误，避免用户每次点击都被打扰。
+   * 把累积的访问计数落盘。
+   *
+   * 失败时静默丢弃：访问统计丢了不影响任何功能，为此弹错误会打扰用户。
+   * 但**必须**丢弃 pending，否则内存里会一直攒着已经丢失的增量，
+   * 下次 flush 时把旧数据写进去。
    */
-  const commitQuietly = useCallback((next: BookmarkStore): boolean => {
-    if (!writeStore(next)) {
-      return false;
+  const flushVisits = useCallback(() => {
+    if (flushTimerRef.current !== null) {
+      window.clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
     }
-    storeRef.current = next;
-    setStore(next);
-    return true;
+    const pending = pendingVisitsRef.current;
+    if (pending.size === 0) {
+      return;
+    }
+    pendingVisitsRef.current = new Map();
+    const now = Date.now();
+    const next: BookmarkStore = {
+      ...storeRef.current,
+      bookmarks: storeRef.current.bookmarks.map((bookmark) => {
+        const delta = pending.get(bookmark.id);
+        if (delta === undefined) {
+          return bookmark;
+        }
+        return { ...bookmark, visits: bookmark.visits + delta, lastVisitedAt: now };
+      }),
+    };
+    if (writeStore(next)) {
+      storeRef.current = next;
+      setStore(next);
+    }
   }, []);
+
+  /** 安排一次延迟落盘。重复调用只保留最后一个定时器。 */
+  const scheduleFlush = useCallback(() => {
+    if (flushTimerRef.current !== null) {
+      return;
+    }
+    flushTimerRef.current = window.setTimeout(() => {
+      flushTimerRef.current = null;
+      flushVisits();
+    }, VISIT_FLUSH_DEBOUNCE_MS);
+  }, [flushVisits]);
+
+  // 页面隐藏 / 关闭前必须把计数落盘，否则用户刚点的几个书签刷新后就丢了。
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushVisits();
+      }
+    };
+    const handlePageHide = () => flushVisits();
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', handlePageHide);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', handlePageHide);
+      flushVisits();
+    };
+  }, [flushVisits]);
 
   const categories = useMemo(() => sortCategories(store.categories), [store.categories]);
   const bookmarks = store.bookmarks;
@@ -571,11 +628,17 @@ export function useBookmarks() {
   );
 
   const replaceStore = useCallback(
-    (next: BookmarkStore): boolean => commit(next),
-    [commit],
+    (next: BookmarkStore): boolean => {
+      flushVisits();
+      return commit(next);
+    },
+    [commit, flushVisits],
   );
 
-  const resetToSeed = useCallback((): boolean => commit(createSeedStore()), [commit]);
+  const resetToSeed = useCallback((): boolean => {
+    flushVisits();
+    return commit(createSeedStore());
+  }, [commit, flushVisits]);
 
   return {
     store,
