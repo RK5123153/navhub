@@ -1,9 +1,20 @@
-import { useMemo, useState } from 'react';
-import { ArrowDownWideNarrow, ArrowUpNarrowWide, Pencil, Plus, Search, X } from 'lucide-react';
+import { useCallback, useMemo, useState } from 'react';
+import {
+  ArrowDownWideNarrow,
+  ArrowUpNarrowWide,
+  CheckSquare,
+  Pencil,
+  Plus,
+  Search,
+  Star,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { SECTION_PAGE_SIZE } from '../constants';
 import type { Bookmark, Category, SortMode } from '../types';
 import { BookmarkGrid } from './BookmarkGrid';
 import { CategoryTreeNav } from './CategoryTreeNav';
+import { ConfirmDialog } from './ConfirmDialog';
 import { EmptyState } from './EmptyState';
 import { ExploreHero } from './ExploreHero';
 
@@ -31,6 +42,12 @@ interface ExplorePageProps {
   onVisit: (id: string) => void;
   /** 打开「新增收藏」弹窗（排序行的「新增」按钮与空状态共用）。 */
   onAddBookmark: () => void;
+  /** 全部分类（批量移动的下拉需要）。 */
+  categories: Category[];
+  /** 批量操作：移动到分类 / 删除 / 设常用。删除前会先存撤销点。 */
+  onBulkMove: (ids: string[], categoryId: string) => boolean;
+  onBulkDelete: (ids: string[]) => void;
+  onBulkSetFavorite: (ids: string[], favorite: boolean) => boolean;
   // Hero 统计数字
   totalCount: number;
   totalVisits: number;
@@ -67,6 +84,10 @@ export function ExplorePage({
   onDelete,
   onVisit,
   onAddBookmark,
+  categories,
+  onBulkMove,
+  onBulkDelete,
+  onBulkSetFavorite,
   totalCount,
   totalVisits,
   categoryCount,
@@ -74,6 +95,9 @@ export function ExplorePage({
 }: ExplorePageProps) {
   const [visibleCount, setVisibleCount] = useState(SECTION_PAGE_SIZE);
   const [editing, setEditing] = useState(false);
+  const [selecting, setSelecting] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [isConfirmingBulkDelete, setIsConfirmingBulkDelete] = useState(false);
 
   // 筛选条件变化时重置分页，否则「加载更多」的状态会掩盖新结果。
   const filterKey = `${isFavoritesActive}|${activeRootId}|${activeSubId}|${sortMode}|${query}`;
@@ -81,9 +105,51 @@ export function ExplorePage({
   if (filterKey !== lastFilterKey) {
     setLastFilterKey(filterKey);
     setVisibleCount(SECTION_PAGE_SIZE);
+    // 筛选变了，之前勾选的条目可能已经不在结果里，清空避免误操作。
+    if (selectedIds.size > 0) {
+      setSelectedIds(new Set());
+    }
   }
 
   const visible = useMemo(() => bookmarks.slice(0, visibleCount), [bookmarks, visibleCount]);
+
+  const toggleSelect = useCallback((id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  }, []);
+
+  const exitSelecting = useCallback(() => {
+    setSelecting(false);
+    setSelectedIds(new Set());
+    setIsConfirmingBulkDelete(false);
+  }, []);
+
+  /** 全选当前筛选结果（不是只选已渲染的卡片）。 */
+  const selectAllFiltered = useCallback(() => {
+    setSelectedIds(new Set(bookmarks.map((bookmark) => bookmark.id)));
+  }, [bookmarks]);
+
+  const selectedCount = selectedIds.size;
+  const selectedList = useMemo(() => [...selectedIds], [selectedIds]);
+
+  const categoryOptions = useMemo(() => {
+    const roots = categories.filter((category) => category.parentId === null);
+    const options: { id: string; label: string }[] = [];
+    for (const root of roots) {
+      options.push({ id: root.id, label: root.name });
+      for (const child of categories.filter((category) => category.parentId === root.id)) {
+        options.push({ id: child.id, label: `　${child.name}` });
+      }
+    }
+    return options;
+  }, [categories]);
 
   const activeRoot = rootCategories.find((category) => category.id === activeRootId);
   const activeSub = (childrenByParentId.get(activeRootId) ?? []).find(
@@ -190,6 +256,22 @@ export function ExplorePage({
                 新增
               </button>
 
+              {/* 批量选择：导入上千条书签后逐条整理会直接劝退用户 */}
+              <button
+                type="button"
+                data-testid="explore-select"
+                onClick={() => (selecting ? exitSelecting() : setSelecting(true))}
+                aria-pressed={selecting}
+                className={`inline-flex items-center gap-1 rounded-full border-2 border-ink px-3 py-1 text-xs font-bold transition-[transform,box-shadow,background-color] duration-150 ${
+                  selecting
+                    ? 'bg-coral text-ink-fixed shadow-stamp-sm'
+                    : 'bg-surface text-ink hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-stamp-sm'
+                }`}
+              >
+                <CheckSquare className="h-3.5 w-3.5" />
+                {selecting ? '退出选择' : '批量'}
+              </button>
+
               {/* 编辑按钮固定在最右边：开启后卡片右上角的收藏按钮换成删除 x */}
               <button
                 type="button"
@@ -206,6 +288,60 @@ export function ExplorePage({
                 {editing ? '完成' : '编辑'}
               </button>
             </div>
+
+            {/* 批量工具栏：选中后才出现 */}
+            {selecting && (
+              <div className="mt-2.5 flex flex-wrap items-center gap-2 border-t-2 border-ink pt-2.5">
+                <span className="font-mono text-xs font-bold tabular-nums">
+                  已选 {selectedCount} 个
+                </span>
+                <button
+                  type="button"
+                  className="stamp-btn stamp-btn-ghost px-2.5 py-1 text-xs"
+                  onClick={selectAllFiltered}
+                >
+                  全选当前结果（{bookmarks.length}）
+                </button>
+                {selectedCount > 0 && (
+                  <>
+                    <select
+                      aria-label="移动到分类"
+                      value=""
+                      onChange={(event) => {
+                        if (event.target.value) {
+                          onBulkMove(selectedList, event.target.value);
+                          event.target.value = '';
+                        }
+                      }}
+                      className="stamp-input w-auto px-2 py-1 text-xs shadow-none"
+                    >
+                      <option value="">移动到…</option>
+                      {categoryOptions.map((option) => (
+                        <option key={option.id} value={option.id}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      className="stamp-btn stamp-btn-ghost px-2.5 py-1 text-xs"
+                      onClick={() => onBulkSetFavorite(selectedList, true)}
+                    >
+                      <Star className="h-3.5 w-3.5" />
+                      设为常用
+                    </button>
+                    <button
+                      type="button"
+                      className="stamp-btn stamp-btn-primary px-2.5 py-1 text-xs"
+                      onClick={() => setIsConfirmingBulkDelete(true)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      删除
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
           </div>
 
           {/* 当前分类标题 */}
@@ -242,6 +378,9 @@ export function ExplorePage({
               onLoadMore={() => setVisibleCount((prev) => prev + SECTION_PAGE_SIZE)}
               query={query}
               editing={editing}
+              selecting={selecting}
+              selectedIds={selectedIds}
+              onToggleSelect={toggleSelect}
               onToggleFavorite={onToggleFavorite}
               onDelete={onDelete}
               onVisit={onVisit}
@@ -249,6 +388,19 @@ export function ExplorePage({
           )}
         </main>
       </div>
+
+      <ConfirmDialog
+        isOpen={isConfirmingBulkDelete}
+        title="批量删除"
+        description={`确定要删除选中的 ${selectedCount} 个收藏吗？操作前会自动存一份撤销点，删错了可以回滚。`}
+        confirmLabel={`确认删除 ${selectedCount} 个`}
+        onConfirm={() => {
+          onBulkDelete(selectedList);
+          setIsConfirmingBulkDelete(false);
+          exitSelecting();
+        }}
+        onCancel={() => setIsConfirmingBulkDelete(false)}
+      />
     </>
   );
 }

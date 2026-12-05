@@ -551,6 +551,10 @@ export default function App() {
           onSelectFavorites={handleSelectFavorites}
           onSortChange={handleSortChange}
           onAddBookmark={openCreateForm}
+          categories={categories}
+          onBulkMove={bulkMove}
+          onBulkDelete={handleBulkDelete}
+          onBulkSetFavorite={bulkSetFavorite}
           totalCount={bookmarks.length}
           totalVisits={totalVisits}
           categoryCount={rootCategories.length}

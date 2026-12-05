@@ -10,6 +10,10 @@ interface BookmarkGridProps {
   query: string;
   /** 编辑模式：所有卡片右上角换成删除用的 x。 */
   editing?: boolean;
+  /** 批量选择模式：卡片左上角出现勾选框。 */
+  selecting?: boolean;
+  selectedIds?: Set<string>;
+  onToggleSelect?: (id: string) => void;
   onToggleFavorite: (bookmark: Bookmark) => void;
   onDelete: (bookmark: Bookmark) => void;
   onVisit: (id: string) => void;
@@ -30,6 +34,9 @@ export function BookmarkGrid({
   onLoadMore,
   query,
   editing = false,
+  selecting = false,
+  selectedIds,
+  onToggleSelect,
   onToggleFavorite,
   onDelete,
   onVisit,
@@ -45,6 +52,9 @@ export function BookmarkGrid({
             bookmark={bookmark}
             query={query}
             editing={editing}
+            selecting={selecting}
+            selected={selectedIds?.has(bookmark.id) ?? false}
+            onToggleSelect={onToggleSelect}
             onToggleFavorite={onToggleFavorite}
             onDelete={onDelete}
             onVisit={onVisit}
