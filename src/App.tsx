@@ -607,8 +607,14 @@ export default function App() {
       <ImportExport
         isOpen={isImportExportOpen}
         store={store}
+        isPristineSeed={isPristineSeed}
+        theme={getTheme()}
+        words={getMastered()}
+        onboardingSeen={hasSeenOnboarding()}
         onReplaceStore={replaceStore}
+        onRestoreBackup={handleRestoreBackup}
         onResetSeed={resetToSeed}
+        onCreateSnapshot={handleCreateSnapshot}
         onNotify={notify}
         onClose={() => setIsImportExportOpen(false)}
       />
