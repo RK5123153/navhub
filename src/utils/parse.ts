@@ -1,6 +1,4 @@
 import {
-  MAX_BOOKMARKS,
-  MAX_CATEGORY_DEPTH,
   MAX_TAG_LENGTH,
   MAX_TAGS_PER_BOOKMARK,
   MAX_URL_LENGTH,
@@ -9,6 +7,8 @@ import {
   UNCATEGORIZED_NAME,
 } from '../constants';
 import type { Bookmark, BookmarkStore, Category } from '../types';
+import { materializeImport } from './importMaterialize';
+import { scanBookmarksHtml } from './importScan';
 import { createId } from './id';
 import { reindexBookmarks } from './sort';
 import { isValidNormalizedUrl, normalizeUrl } from './url';
@@ -18,10 +18,43 @@ export class ParseError extends Error {}
 
 export interface ParseOptions {
   /**
-   * 导入时启用数量/长度上限校验。
+   * 导入时启用标签数量/长度上限校验。
+   *
+   * 注意：条数与 URL 长度**不再**在这里校验。条数由导入流水线按容量与硬上限处理，
+   * 超长 URL 改为跳过单条（绝不截断、绝不整批失败）。
    * 读取本地已存数据时必须关闭：否则用户既有的大数据会在下次打开时被误判为非法。
    */
   enforceLimits?: boolean;
+}
+
+/**
+ * 解析过程中被丢弃的条目统计。
+ *
+ * 备份恢复路径需要它来产出**可验算**的报告：`discovered === imported + skippedTotal`
+ * 要求每个原始条目要么进了 store、要么恰好落一个丢弃桶。`parseStoreJson` 只返回
+ * store，丢弃原因就丢了，所以这里把统计一并带出来。
+ */
+export interface StoreParseStats {
+  /** 原始 bookmarks 数组的长度（= 报告里的 discovered）。 */
+  discovered: number;
+  /** 被丢弃的条目数，按原因分桶。 */
+  dropped: {
+    /** 元素不是对象（null / 字符串 / 数字等）。 */
+    'not-a-record': number;
+    /** 原始 URL 超过 MAX_URL_LENGTH。 */
+    'url-too-long': number;
+    /** 标题为空。 */
+    'empty-title': number;
+    /** 规范化后不是合法的 http(s) 网址。 */
+    'invalid-url': number;
+  };
+}
+
+function emptyStats(): StoreParseStats {
+  return {
+    discovered: 0,
+    dropped: { 'not-a-record': 0, 'url-too-long': 0, 'empty-title': 0, 'invalid-url': 0 },
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -92,12 +125,28 @@ function normalizeParentId(
  * 解析并校验一份 store（JSON 文本）。
  *
  * 宽容策略：字段缺失时用默认值补齐；指向未知分类的收藏归入「未分类」；
- * 但整体结构不对（缺 categories / bookmarks 数组）时直接报错，避免把脏数据写进本地。
+ * 单条数据有问题只丢弃那一条，绝不整批失败。
+ * 只有**整份文件不可用**（不是 JSON、顶层不是对象、缺两个数组）时才报错。
  *
- * v1 → v2 迁移也在这里完成：tags / lastVisitedAt 缺失时补空值，v2 → v3 补 parentId，
- * 因此老用户升级后数据原样可用，不需要任何手工处理。
+ * 为什么单条必须宽容：本应用导出的备份可能包含超长 URL（用户手点的收藏没有
+ * 长度校验），如果导入时因为一条超长 URL 就拒绝整份文件，就违反了
+ * 「任何能导出的状态，导出后必须能原样导入成功」这个硬性不变量——
+ * 用户会备份成功却恢复不了，比没有备份更糟。
  */
 export function parseStoreJson(text: string, options: ParseOptions = {}): BookmarkStore {
+  return parseStoreJsonWithStats(text, options).store;
+}
+
+/**
+ * 与 `parseStoreJson` 完全相同的解析逻辑，额外返回丢弃统计。
+ *
+ * 拆分而不是加可选参数：现有调用方（启动读盘、损坏回退、导入预览）只关心 store，
+ * 让它们被迫处理 stats 只会增加噪音。
+ */
+export function parseStoreJsonWithStats(
+  text: string,
+  options: ParseOptions = {},
+): { store: BookmarkStore; stats: StoreParseStats } {
   let raw: unknown;
   try {
     raw = JSON.parse(text);
@@ -112,11 +161,8 @@ export function parseStoreJson(text: string, options: ParseOptions = {}): Bookma
     throw new ParseError('缺少 categories 或 bookmarks 数组，这不是本应用导出的数据。');
   }
 
-  if (options.enforceLimits && raw.bookmarks.length > MAX_BOOKMARKS) {
-    throw new ParseError(
-      `导入数据包含 ${raw.bookmarks.length} 个收藏，超过上限 ${MAX_BOOKMARKS}，请拆分后导入。`,
-    );
-  }
+  const stats = emptyStats();
+  stats.discovered = raw.bookmarks.length;
 
   const categories: Category[] = [];
   const seenCategoryIds = new Set<string>();
@@ -163,17 +209,25 @@ export function parseStoreJson(text: string, options: ParseOptions = {}): Bookma
   const seenBookmarkIds = new Set<string>();
   raw.bookmarks.forEach((item, index) => {
     if (!isRecord(item)) {
+      stats.dropped['not-a-record'] += 1;
       return;
     }
     const name = asString(item.name).trim();
     const rawUrl = asString(item.url);
-    if (options.enforceLimits && rawUrl.length > MAX_URL_LENGTH) {
-      throw new ParseError(
-        `第 ${index + 1} 条收藏的网址长度超过 ${MAX_URL_LENGTH} 字符，导入已取消。`,
-      );
+    // 超长 URL 直接丢弃这一条，绝不截断也绝不整批失败：
+    // 截断后的 URL 指向的是另一个页面，是静默篡改用户数据；
+    // 整批失败则违反往返不变量（能导出就必须能导入）。
+    if (rawUrl.length > MAX_URL_LENGTH) {
+      stats.dropped['url-too-long'] += 1;
+      return;
     }
     const url = normalizeUrl(rawUrl);
-    if (!name || !isValidNormalizedUrl(url)) {
+    if (!name) {
+      stats.dropped['empty-title'] += 1;
+      return;
+    }
+    if (!isValidNormalizedUrl(url)) {
+      stats.dropped['invalid-url'] += 1;
       return;
     }
     let id = asString(item.id).trim();
@@ -208,30 +262,41 @@ export function parseStoreJson(text: string, options: ParseOptions = {}): Bookma
   }
 
   return {
-    version: STORE_VERSION,
-    categories,
-    bookmarks: reindexBookmarks(bookmarks),
+    store: {
+      version: STORE_VERSION,
+      categories,
+      bookmarks: reindexBookmarks(bookmarks),
+    },
+    stats,
   };
 }
 
 /**
- * 生成一个尚未被占用的分类名：优先 preferred，其次 fallback，最后追加序号。
+ * 读一个元素的属性，属性名大小写不敏感。
  *
- * 根级同名文件夹的 preferred 与 fallback 相同（都是文件夹名本身），
- * 只在两者之间二选一无法消歧，必须靠序号兜底才能保证名称两两不同。
+ * HTML 解析器会按规范把属性名 ASCII 小写化，所以 `getAttribute('href')` 通常够用。
+ * 但书签文件是各家浏览器自己拼的字符串，头部结构千奇百怪（裸 META、缺 head、
+ * 多余的 DOCTYPE），一旦解析器没做小写化，属性选择器与 getAttribute 会同时失效，
+ * 结果是「一个链接都没扫到」——用户看到的是「文件里没有链接」，而不是错误。
+ * 这里按属性名逐个比较大小写不敏感，宁可多花一点开销，也不能静默扫不到数据。
  */
-function uniqueCategoryName(preferred: string, fallback: string, taken: Set<string>): string {
-  if (!taken.has(preferred)) {
-    return preferred;
+export function getAttr(element: Element, name: string): string | null {
+  const direct = element.getAttribute(name);
+  if (direct !== null) {
+    return direct;
   }
-  if (!taken.has(fallback)) {
-    return fallback;
+  const lower = name.toLowerCase();
+  for (const attr of Array.from(element.attributes)) {
+    if (attr.name.toLowerCase() === lower) {
+      return attr.value;
+    }
   }
-  let index = 2;
-  while (taken.has(`${fallback} (${index})`)) {
-    index += 1;
-  }
-  return `${fallback} (${index})`;
+  return null;
+}
+
+/** 元素标签名是否等于给定名（大小写不敏感）。 */
+function isTag(element: Element, name: string): boolean {
+  return element.tagName.toLowerCase() === name.toLowerCase();
 }
 
 /**
@@ -241,14 +306,14 @@ function uniqueCategoryName(preferred: string, fallback: string, taken: Set<stri
  * 不能简单地「取最近的前一个 h3」：子文件夹的 DL 里若有直属链接，
  * 向前找会一直回溯到父级甚至更外层的 h3，造成跨层级污染。
  */
-function findOwnerFolderName(dl: Element): string | null {
+export function findOwnerFolderName(dl: Element): string | null {
   let node: Element | null = dl.previousElementSibling;
   while (node) {
-    if (node.tagName === 'H3') {
+    if (isTag(node, 'h3')) {
       return node.textContent?.trim() ?? null;
     }
     // <DT><H3>…</H3></DT> 与 <DL> 是兄弟的常见形态：需要下钻到 DT 内部找 h3。
-    const nested = node.tagName === 'DT' ? node.querySelector(':scope > h3') : null;
+    const nested = isTag(node, 'dt') ? node.querySelector(':scope > h3') : null;
     if (nested) {
       return nested.textContent?.trim() ?? null;
     }
@@ -263,7 +328,7 @@ function findOwnerFolderName(dl: Element): string | null {
  * 用 closest('dl') 逐层向上收集归属文件夹，天然支持任意层嵌套，
  * 不需要显式处理 </DL> 回退 —— DOM 结构本身就是答案。
  */
-function resolveFolderPath(anchor: Element): string[] {
+export function resolveFolderPath(anchor: Element): string[] {
   const path: string[] = [];
   let dl = anchor.closest('dl');
   while (dl) {
@@ -278,112 +343,30 @@ function resolveFolderPath(anchor: Element): string[] {
 }
 
 /**
- * 解析浏览器导出的 bookmarks.html（Chrome / Edge / Firefox 通用格式）。
+ * 解析浏览器导出的 bookmarks.html（Chrome / Edge / Firefox / Safari 通用格式）。
  *
- * 用「最近祖先 DL + 其归属 H3」定位每条链接的文件夹，跨层级不会污染。
- * 浏览器书签天然是嵌套的，正好映射成两级分类：
- * 路径第一段作为一级分类，第二段作为它的二级分类；更深的层级并入第二段，
- * 保证界面只有两级（与数据模型一致）。
+ * 这是 `scanBookmarksHtml` + `materializeImport` 的**薄包装**，保留给不需要
+ * 预览与文件夹选择的简单场景（例如内部自检）。导入界面走两阶段流水线，
+ * 因为只有扫描阶段保留了文件夹结构，用户才能在超过上限时选择只导入某几个文件夹。
+ *
+ * 失败模型已从「全有或全无」改为「尽力而为」：单条链接有问题只跳过它。
+ * 旧实现里任意一条 URL 超长就会让整批 3000 条全部失败——真实书签约 15% 带
+ * 跟踪参数，这意味着大多数用户的第一次导入都会直接失败。
  */
-export function parseBookmarksHtml(text: string, options: ParseOptions = {}): BookmarkStore {
-  const doc = new DOMParser().parseFromString(text, 'text/html');
-  const anchors = Array.from(doc.body.querySelectorAll('a[href]'));
-
-  const categories: Category[] = [];
-  const categoryIdByPath = new Map<string, string>();
-  // 预占「未分类」：它会在末尾被追加，文件夹恰好叫这个名字时不能与它重名。
-  const takenNames = new Set<string>([UNCATEGORIZED_NAME]);
-  const bookmarks: Bookmark[] = [];
-
-  const createCategory = (name: string, key: string, parentId: string | null): string => {
-    const id = createId('cat');
-    categoryIdByPath.set(key, id);
-    takenNames.add(name);
-    categories.push({ id, name, order: categories.length, parentId });
-    return id;
-  };
-
-  /** 路径 → 分类 id。第一段建一级分类，第二段建二级分类，更深的层级并入第二段。 */
-  const resolveCategoryId = (path: string[]): string => {
-    if (path.length === 0) {
-      return UNCATEGORIZED_ID;
-    }
-    // 只取前两段：超过两级的书签文件夹并入第二段，避免造出界面渲染不了的层级。
-    const clipped = path.slice(0, MAX_CATEGORY_DEPTH);
-    const key = clipped.join(' / ');
-    const existing = categoryIdByPath.get(key);
-    if (existing) {
-      return existing;
-    }
-
-    if (clipped.length === 1) {
-      const name = uniqueCategoryName(clipped[0], key, takenNames);
-      return createCategory(name, key, null);
-    }
-
-    // 先确保父分类存在（父分类可能因为「先子后父」的文档顺序尚未创建）。
-    const parentKey = clipped[0];
-    let parentId = categoryIdByPath.get(parentKey);
-    if (!parentId) {
-      const parentName = uniqueCategoryName(clipped[0], parentKey, takenNames);
-      parentId = createCategory(parentName, parentKey, null);
-    }
-    const leafName = uniqueCategoryName(clipped[1], key, takenNames);
-    return createCategory(leafName, key, parentId);
-  };
-
-  for (const anchor of anchors) {
-    const href = anchor.getAttribute('href') ?? '';
-    if (!/^https?:\/\//i.test(href)) {
-      continue;
-    }
-    if (options.enforceLimits && href.length > MAX_URL_LENGTH) {
-      throw new ParseError(`书签「${anchor.textContent?.trim() ?? ''}」的网址过长，导入已取消。`);
-    }
-    if (options.enforceLimits && bookmarks.length >= MAX_BOOKMARKS) {
-      throw new ParseError(`书签数量超过上限 ${MAX_BOOKMARKS}，请拆分后导入。`);
-    }
-
-    const path = resolveFolderPath(anchor);
-    const categoryId = resolveCategoryId(path);
-    const name = anchor.textContent?.trim() ?? '';
-    const url = normalizeUrl(href);
-    if (!name || !isValidNormalizedUrl(url)) {
-      continue;
-    }
-
-    bookmarks.push({
-      id: createId('bm'),
-      name,
-      url,
-      description: '',
-      categoryId,
-      favorite: false,
-      order: bookmarks.length,
-      visits: 0,
-      lastVisitedAt: 0,
-      createdAt: Date.now() + bookmarks.length,
-      // 书签 HTML 里没有标签信息：留空，由用户后续按需补充。
-      tags: [],
-    });
+export function parseBookmarksHtml(text: string): BookmarkStore {
+  const scan = scanBookmarksHtml(text);
+  const importable = scan.links.filter((link) => link.skip === null);
+  if (importable.length === 0) {
+    throw new ParseError(
+      scan.discovered === 0
+        ? '这个文件里没有找到任何链接，请确认是浏览器导出的书签文件。'
+        : '这个 HTML 里没有找到可导入的 http(s) 链接，请确认是浏览器导出的书签文件。',
+    );
   }
-
-  if (!categories.some((category) => category.id === UNCATEGORIZED_ID)) {
-    categories.push({
-      id: UNCATEGORIZED_ID,
-      name: UNCATEGORIZED_NAME,
-      order: categories.length,
-      parentId: null,
-    });
-  }
-
-  if (anchors.length > 0 && bookmarks.length === 0) {
-    throw new ParseError('这个 HTML 里没有找到可导入的 http(s) 链接，请确认是浏览器导出的书签文件。');
-  }
-
-  return {
-    version: STORE_VERSION,
-    categories,
-    bookmarks: reindexBookmarks(bookmarks),
-  };
+  return materializeImport(scan, {
+    mode: 'replace',
+    current: { version: STORE_VERSION, categories: [], bookmarks: [] },
+    selectedFolderIds: null,
+    limit: null,
+  }).store;
 }
