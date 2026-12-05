@@ -4,6 +4,12 @@ import { BookmarkForm } from './components/BookmarkForm';
 import { CategoryManager } from './components/CategoryManager';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { ExplorePage } from './components/ExplorePage';
+import {
+  FirstRunGuide,
+  hasSeenOnboarding,
+  markOnboardingSeen,
+  setOnboardingSeen,
+} from './components/FirstRunGuide';
 import { HomeHero } from './components/HomeHero';
 import { HomeSections } from './components/HomeSections';
 import { ImportExport } from './components/ImportExport';
@@ -453,6 +459,39 @@ export default function App() {
     // 失败时保留确认弹窗，persistError 提示会说明原因。
   }, [deleteBookmark, notify, pendingDelete]);
 
+  /** 批量删除：破坏性操作，先存撤销点再执行。 */
+  const handleBulkDelete = useCallback(
+    async (ids: string[]) => {
+      await handleCreateSnapshot('before-bulk-delete');
+      if (bulkDelete(ids)) {
+        notify(`已删除 ${ids.length} 个收藏`, 'info');
+      }
+    },
+    [handleCreateSnapshot, bulkDelete, notify],
+  );
+
+  const isPristineSeed = useMemo(() => isPristineSeedStore(store), [store]);
+
+  // 首次使用引导：示例数据还在、且用户没看过引导时显示。
+  // 一旦用户导入了自己的书签（不再是示例），引导自动失去意义。
+  const [showOnboarding, setShowOnboarding] = useState(
+    () => !hasSeenOnboarding() && isPristineSeedStore(store),
+  );
+
+  // 必须把 showOnboarding 与 isPristineSeed 同步：初始值只算一次，
+  // 而导入会就地换掉 store。早期实现缺这个 effect，用户导入自己的书签后
+  // 首页仍然挂着「把你书签搬进来」的引导，与上面的注释承诺相反。
+  useEffect(() => {
+    if (!isPristineSeed || onboardingRestored) {
+      setShowOnboarding(false);
+    }
+  }, [isPristineSeed, onboardingRestored]);
+
+  const handleDismissOnboarding = useCallback(() => {
+    markOnboardingSeen();
+    setShowOnboarding(false);
+  }, []);
+
   const cardHandlers = {
     onToggleFavorite: handleToggleFavorite,
     onDelete: handleRequestDelete,
@@ -470,6 +509,16 @@ export default function App() {
 
       {route.name === 'home' && (
         <>
+          {showOnboarding && (
+            <div className="px-3 pt-4 md:px-5">
+              <FirstRunGuide
+                isPristineSeed={isPristineSeed}
+                bookmarkCount={bookmarks.length}
+                onOpenImport={() => setIsImportExportOpen(true)}
+                onDismiss={handleDismissOnboarding}
+              />
+            </div>
+          )}
           <HomeHero
             query={query}
             onQueryChange={handleQueryChange}
