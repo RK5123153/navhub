@@ -46,6 +46,20 @@
     background: #F4D35E;
     color: #241C15;
   }
+
+  /*
+   * 搜索框（type="search"）浏览器自带的清空按钮与应用内的 X 按钮重复，
+   * 输入时右边会出现两个删除标志。这里只保留应用内那个。
+   */
+  input[type='search']::-webkit-search-cancel-button,
+  input[type='search']::-webkit-search-decoration {
+    -webkit-appearance: none;
+    appearance: none;
+  }
+
+  input[type='search']::-moz-search-clear {
+    display: none;
+  }
 }
 
 @layer components {
@@ -141,6 +155,20 @@
 /* 数字统一等宽，避免计数变化时抖动。 */
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* 细滚动条：侧栏分类树内部滚动时少占一点宽度。 */
+.thin-scrollbar {
+  scrollbar-width: thin;
+}
+
+.thin-scrollbar::-webkit-scrollbar {
+  width: 6px;
+}
+
+.thin-scrollbar::-webkit-scrollbar-thumb {
+  border-radius: 9999px;
+  background: var(--ink-tertiary);
 }
 
 /* 细滚动条，避免横向胶囊条出现系统默认的粗滚动条。 */

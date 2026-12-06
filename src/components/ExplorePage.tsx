@@ -172,21 +172,32 @@ export function ExplorePage({
       />
 
       <div className="flex w-full flex-col gap-4 px-3 py-4 md:flex-row md:items-start md:px-5">
-        {/* 左侧分类树：sticky 与右侧工具栏同一 top，滚动时对齐且不被顶栏遮住 */}
-        <aside className="md:sticky md:top-[4.5rem] md:w-52 md:shrink-0 lg:w-56">
-          <div className="stamp-card p-2.5">
-            <CategoryTreeNav
-              rootCategories={rootCategories}
-              childrenByParentId={childrenByParentId}
-              countByCategoryId={countByCategoryId}
-              activeRootId={activeRootId}
-              activeSubId={activeSubId}
-              isFavoritesActive={isFavoritesActive}
-              favoriteCount={favoriteCount}
-              onSelectRoot={onSelectRoot}
-              onSelectSub={onSelectSub}
-              onSelectFavorites={onSelectFavorites}
-            />
+        {/*
+          左侧分类树：sticky 与右侧工具栏同一 top，滚动时对齐且不被顶栏遮住。
+
+          三个约束缺一不可，任意一个失效，分类树顶部就会滑进顶栏后面：
+          1. aside 用 min-h-screen + self-stretch 撑满整列——sticky 的位移只能在「包含块」
+             内部生效，包含块必须比卡片高出一截，否则位移被抵消，卡片被顶回列首。
+          2. 卡片限高 calc(100vh - 6rem) 并内部滚动——分类树比一屏还高时，
+             不限高的话卡片底部永远够不着，且会顶掉包含块的高度余量。
+          3. sticky 落在内层 div 上：外层 aside 才是包含块，卡片本身不再额外参与位移。
+        */}
+        <aside className="md:min-h-screen md:self-stretch md:w-52 md:shrink-0 lg:w-56">
+          <div className="md:sticky md:top-[4.5rem]">
+            <div className="stamp-card thin-scrollbar p-2.5 md:max-h-[calc(100vh-6rem)] md:overflow-y-auto">
+              <CategoryTreeNav
+                rootCategories={rootCategories}
+                childrenByParentId={childrenByParentId}
+                countByCategoryId={countByCategoryId}
+                activeRootId={activeRootId}
+                activeSubId={activeSubId}
+                isFavoritesActive={isFavoritesActive}
+                favoriteCount={favoriteCount}
+                onSelectRoot={onSelectRoot}
+                onSelectSub={onSelectSub}
+                onSelectFavorites={onSelectFavorites}
+              />
+            </div>
           </div>
         </aside>
 

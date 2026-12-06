@@ -28,3 +28,6 @@ pnpm-debug.log*
 # 编辑器
 .vscode/
 .idea/
+
+# AI记录
+.ai-memory
