@@ -109,17 +109,22 @@ navhub/
 ├─ index.html            # 入口 HTML
 ├─ vite.config.ts        # Vite 配置（含 /api 代理）
 ├─ tailwind.config.js    # 设计 token：颜色 / 字体 / 印章投影
+├─ docs/                 # 设计文档：架构说明 + 还没做的两阶段
 ├─ server/               # Node 后端（零依赖）
 │  ├─ index.mjs            # 入口：建库 → 迁移 → 启动 http
 │  ├─ db.mjs               # DatabaseSync 封装、PRAGMA、事务助手
 │  ├─ store.mjs            # 数据访问层：所有 SQL 都在这里
-│  ├─ routes.mjs           # REST 路由
+│  ├─ routes.mjs           # REST 路由 + 权限标记（读公开 / 写要管理员）
 │  ├─ auth.mjs             # scrypt 管理员口令、会话、CSRF 校验、登录限速
+│  ├─ admin-keys.mjs       # Ed25519 公钥库、挑战-签名协议、恢复码
 │  ├─ snapshots.mjs        # 快照：增量存储（共享基座 + 每份一份差量）+ 恢复
+│  ├─ bookmarks-html.mjs   # 导出浏览器书签（Netscape 格式）
+│  ├─ links.mjs            # 失效链接检测（服务端发 HEAD）
+│  ├─ favicon.mjs          # favicon 抓取 + 缓存
 │  ├─ static.mjs           # 生产期托管 dist/
-│  └─ migrations/          # 001_init.sql（按序执行，记录在 _migrations 表）
+│  └─ migrations/          # 001_init.sql / 002_snapshot_incremental.sql
 ├─ shared/               # 前后端共用的纯逻辑
-│  ├─ constants.mjs        # 结构版本、兜底分类 id、标签与 URL 上限
+│  ├─ constants.mjs        # 结构版本、兜底分类 id、标签与 URL 上限、快照额度
 │  └─ url.mjs              # 网址规范化（判重键 url_norm 的唯一来源）
 ├─ src/
 │  ├─ main.tsx           # React 挂载入口
@@ -135,8 +140,10 @@ navhub/
 │  ├─ store/             # 本地状态（写操作走 await 后端事务）
 │  ├─ router/useRoute.ts # URL 驱动的轻量路由
 │  └─ utils/             # 纯函数工具
-├─ scripts/api-smoke.mjs # 后端接口冒烟测试
-└─ data/                 # 运行期数据（gitignored）：navhub.db / backups/ / .auth
+├─ scripts/
+│  ├─ api-smoke.mjs        # 后端接口冒烟测试（104 项）
+│  └─ admin-keygen.mjs     # 生成管理员密钥对 + 恢复码
+└─ data/                 # 运行期数据（gitignored）：navhub.db / backups/ / .auth / admin-keys.json
 ```
 
 ## 功能特性
@@ -193,11 +200,19 @@ navhub/
 | `data/navhub.db` | 收藏、分类、标签、设置、词库进度、访问日志 |
 | `data/backups/*.json.gz` | 快照（1 份全量基座 + 每份快照一份增量，保留最近 3 份） |
 | `data/.auth` | 管理员口令与 scrypt 派生值（仅本机可读） |
+| `data/admin-keys.json` | 管理员**公钥**列表 + 恢复码哈希（私钥不在服务器上） |
 
 清空浏览器数据**不会**影响数据库。但服务没开、磁盘故障、或 `data/` 目录被删，
 数据就没了——所以请定期用设置页的「导出备份」导出一份 JSON。
 
 收藏内容对**能访问到这个端口的每个人**都是公开的（读不设防是这个模型的目的）。
+
+## 文档
+
+| 文件 | 内容 |
+| --- | --- |
+| [docs/architecture.md](docs/architecture.md) | 架构说明：技术栈、目录分层、数据模型、访问模型、检索、快照、密钥、怎么跑起来 |
+| [docs/roadmap.md](docs/roadmap.md) | 还没做的两阶段：词库扩充（数据源许可与日语释义决策树）、多风格主题 |
 要放到公网，请自己加 HTTPS 反向代理、限流与访问控制。
 
 改造前存在 localStorage 里的老数据不会被删除（唯一的手动回滚兜底），
