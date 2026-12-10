@@ -5,6 +5,28 @@ node_modules/
 dist/
 docs/
 
+# 本地数据库与快照（用户数据，绝不入库）
+data/
+
+# 管理员私钥与证书
+#
+# `npm run admin:keygen` 默认把私钥写到**项目根目录**，所以这里必须挡住。
+# 私钥泄露 = 管理员权限泄露：这个应用是「读公开、写要管理员」，
+# 一把私钥推上去就等于把管理权交出去。
+*.pem
+*.key
+*.p12
+*.pfx
+navhub-admin-key-*
+
+# 数据库文件
+#
+# 默认在 data/ 里（已忽略），这里再兜一层：
+# 万一 NAVHUB_DATA_DIR 指到了项目根，也不能让它进版本库。
+*.db
+*.db-wal
+*.db-shm
+
 # Vite 依赖预构建缓存
 .vite/
 
