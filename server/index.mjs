@@ -42,6 +42,22 @@ const ADMIN_KEYS_FILE = join(DATA_DIR, 'admin-keys.json');
 const DIST_DIR = resolve(process.env.NAVHUB_DIST_DIR ?? join(PROJECT_ROOT, 'dist'));
 /** 设计文档目录：接口参考页与 OpenAPI 规范放在 docs/api/ 下（生成物）。 */
 const DOCS_DIR = resolve(process.env.NAVHUB_DOCS_DIR ?? join(PROJECT_ROOT, 'docs'));
+/**
+ * Scalar（OpenAPI 参考渲染器）的浏览器端 bundle。
+ *
+ * 走**本地**而不是 CDN：局域网部署常���处在到不了 jsdelivr 的网络里，
+ * 而这份文件已经随 npm 依赖装在本地了。自己写一份表格页等于重复造轮子，
+ * 用官方的又不用依赖 CDN —— 两头都占。
+ */
+const SCALAR_BUNDLE = join(
+  PROJECT_ROOT,
+  'node_modules',
+  '@scalar',
+  'api-reference',
+  'dist',
+  'browser',
+  'standalone.js',
+);
 
 const HOST = process.env.HOST ?? '127.0.0.1';
 const PORT = Number(process.env.PORT ?? 8787);
@@ -79,6 +95,7 @@ async function main() {
     backupDir: BACKUP_DIR,
     adminKeysFile: ADMIN_KEYS_FILE,
     docsDir: DOCS_DIR,
+    scalarBundle: SCALAR_BUNDLE,
     passwordRecord,
     cookieSecure: process.env.NAVHUB_COOKIE_SECURE === '1',
   };

@@ -59,9 +59,9 @@ NAVHUB_PASSWORD=你的口令 HOST=0.0.0.0 npm start
 | [docs/manual/](docs/manual/) | 操作手册：安装、启动、配置、日常运维、故障排查 |
 | [docs/roadmap/](docs/roadmap/) | 还没做的两阶段（词库扩充、多风格主题） |
 
-**接口文档直接看**：<http://127.0.0.1:8787/api/docs>
-（机器可读的 OpenAPI 规范在 <http://127.0.0.1:8787/api/openapi.json>，
-两者都由 `scripts/gen-openapi.mjs` 从 `server/routes.mjs` 生成。）
+**接口文档直接看**：<http://127.0.0.1:8787/api/docs>（Scalar 渲染，可直接试请求）
+机器可读的 OpenAPI 规范在 <http://127.0.0.1:8787/api/openapi.json>。
+两者都由 `scripts/gen-openapi.mjs` 从 `server/routes.mjs` 生成。
 
 ## 数据在哪
 

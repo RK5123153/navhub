@@ -24,11 +24,15 @@
 
 | 地址 | 内容 |
 | --- | --- |
-| `http://127.0.0.1:8787/api/docs` | 接口参考页（零依赖、可离线） |
+| `http://127.0.0.1:8787/api/docs` | 接口参考页（Scalar 渲染，可直接试请求） |
 | `http://127.0.0.1:8787/api/openapi.json` | OpenAPI 3.1 规范（机器可读） |
 
 两者都是**生成物**：改了接口后跑 `npm run gen:api` 重新生成，
 `npm run docs:check` 校验它们是不是最新的。
+
+参考页由 **Scalar**（社区最活跃的 OpenAPI 参考实现）渲染，
+它的前端文件由服务端从 `node_modules/@scalar/api-reference` 直接发出来（`/api/docs/scalar.js`），
+**不依赖任何 CDN** —— 局域网部署常在到不了 jsdelivr 的网络里。
 
 **接口说明写在代码里** —— `server/routes.mjs` 里每个路由上方有一行机器可读的注释：
 

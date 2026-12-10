@@ -4,7 +4,7 @@
     "sources": [
       "server/routes.mjs"
     ],
-    "sourceHash": "8e66914c7b87a3eb"
+    "sourceHash": "9c6e4c33422ba5ed"
   },
   "openapi": "3.1.0",
   "info": {
@@ -1423,6 +1423,25 @@
         ],
         "summary": "OpenAPI 3.1 规范",
         "description": "机器可读版本，同一份生成物。",
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/docs/scalar.js": {
+      "get": {
+        "tags": [
+          "其它"
+        ],
+        "summary": "（还没写说明）",
+        "description": "",
         "security": [],
         "parameters": [],
         "responses": {

@@ -145,14 +145,6 @@ function sha16(file) {
   return createHash('sha256').update(readFileSync(file)).digest('hex').slice(0, 16);
 }
 
-function escapeHtml(value) {
-  return String(value ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
-
 /** 构造 OpenAPI 3.1 文档。 */
 export function buildSpec(routes, meta) {
   const paths = {};
@@ -227,56 +219,21 @@ export function buildSpec(routes, meta) {
   };
 }
 
-/** 渲染零依赖的接口参考页（可离线看，不需要任何前端库）。 */
+/**
+ * 渲染接口参考页。
+ *
+ * 用 **Scalar**（社区最活跃的 OpenAPI 参考实现之一）来渲染，
+ * 不自己写表格页 —— 渲染器是别人优化过很多轮的东西，
+ * 自己搓一份只会又慢又难用。
+ *
+ * Scalar 的前端 bundle 由**服务端从 node_modules 里发出来**
+ * （`/api/docs/scalar.js`），不引 CDN：局域网部署常在到不了
+ * jsdelivr 的网络里。本地文件不在时退回 CDN。
+ *
+ * 这里只生成一个十几行的页面外壳：脚本标签 + 一个数据属性，
+ * Scalar 自己去拉规范并接管页面。
+ */
 export function buildPage(spec) {
-  const byTag = new Map();
-  for (const [path, methods] of Object.entries(spec.paths)) {
-    for (const [method, operation] of Object.entries(methods)) {
-      const tag = operation.tags?.[0] ?? '其它';
-      if (!byTag.has(tag)) {
-        byTag.set(tag, []);
-      }
-      byTag.get(tag).push({ path, method, operation });
-    }
-  }
-
-  const sections = [...byTag.entries()]
-    .map(([tag, items]) => {
-      const rows = items
-        .map((item) => {
-          const admin = item.operation.security?.length ? '管理员' : '公开';
-          const params = (item.operation.parameters ?? [])
-            .map((p) => `<code>${escapeHtml(p.name)}</code>`)
-            .join('、');
-          return `<tr>
-  <td><span class="m ${item.method}">${item.method.toUpperCase()}</span></td>
-  <td class="p"><code>${escapeHtml(item.path)}</code></td>
-  <td>${escapeHtml(item.operation.summary ?? '')}${
-            item.operation.description
-              ? `<br><span class="d">${escapeHtml(item.operation.description)}</span>`
-              : ''
-          }${params ? `<br><span class="d">路径参数：${params}</span>` : ''}</td>
-  <td><span class="a ${admin === '管理员' ? 'admin' : 'pub'}">${admin}</span></td>
-</tr>`;
-        })
-        .join('\n');
-      return `<h2>${escapeHtml(tag)}</h2>
-<table>
-<thead><tr><th>方法</th><th>路径</th><th>说明</th><th>权限</th></tr></thead>
-<tbody>
-${rows}
-</tbody>
-</table>`;
-    })
-    .join('\n');
-
-  const counts = {
-    total: Object.values(spec.paths).reduce((sum, methods) => sum + Object.keys(methods).length, 0),
-    admin: Object.values(spec.paths)
-      .flatMap((methods) => Object.values(methods))
-      .filter((op) => op.security?.length).length,
-  };
-
   return `<!DOCTYPE html>
 <!-- generated-by: scripts/gen-openapi.mjs -->
 <!-- sources: server/routes.mjs -->
@@ -288,47 +245,30 @@ ${rows}
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>拾页 NavHub · API 参考</title>
 <style>
-  :root { --bd:#1c1917; --bg:#faf7f0; --card:#fff; --muted:#78716c; --butter:#fde68a; --coral:#fb7185; }
-  @media (prefers-color-scheme: dark) { :root { --bd:#e7e5e4; --bg:#1c1917; --card:#292524; --muted:#a8a29e; --butter:#fbbf24; --coral:#f43f5e; } }
-  * { box-sizing: border-box; }
-  body { margin:0; padding:2rem 1rem 4rem; background:var(--bg); color:var(--bd);
-         font:15px/1.7 "PingFang SC","Microsoft YaHei",system-ui,sans-serif; }
-  main { max-width:60rem; margin:0 auto; }
-  h1 { font-size:1.9rem; margin:0 0 .4rem; }
-  .lead { color:var(--muted); margin:0 0 1.6rem; }
-  .meta { display:flex; gap:.6rem; flex-wrap:wrap; margin-bottom:2rem; }
-  .chip { border:2px solid var(--bd); border-radius:.5rem; padding:.15rem .6rem; font-size:.8rem; font-weight:700; background:var(--card); }
-  h2 { margin:2.2rem 0 .6rem; font-size:1.2rem; border-bottom:2px solid var(--bd); padding-bottom:.3rem; }
-  table { width:100%; border-collapse:collapse; background:var(--card); border:2px solid var(--bd); border-radius:.6rem; overflow:hidden; }
-  th,td { text-align:left; padding:.5rem .7rem; border-bottom:1px solid color-mix(in srgb, var(--bd) 18%, transparent); vertical-align:top; }
-  th { font-size:.8rem; color:var(--muted); background:color-mix(in srgb, var(--butter) 30%, transparent); }
-  tr:last-child td { border-bottom:none; }
-  code { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:.86em; background:color-mix(in srgb, var(--bd) 8%, transparent); padding:.05rem .3rem; border-radius:.25rem; }
-  .m { font-weight:800; font-size:.72rem; letter-spacing:.04em; }
-  .m.GET { color:#0e7490; } .m.POST { color:#b45309; } .m.PATCH { color:#7c3aed; }
-  .m.DELETE { color:#be123c; } .m.PUT { color:#15803d; }
-  .p code { background:transparent; padding:0; }
-  .d { color:var(--muted); font-size:.85em; }
-  .a { font-size:.72rem; font-weight:700; border:1px solid var(--bd); border-radius:.3rem; padding:.05rem .35rem; white-space:nowrap; }
-  .a.pub { background:var(--butter); } .a.admin { background:var(--coral); }
-  footer { margin-top:3rem; color:var(--muted); font-size:.82rem; }
-  a { color:inherit; }
+  body { margin:0; font:15px/1.7 "PingFang SC","Microsoft YaHei",system-ui,sans-serif; }
+  .fallback { display:none; max-width:42rem; margin:4rem auto; padding:1.5rem 1.75rem;
+              border:2px solid #1c1917; border-radius:.6rem; background:#faf7f0; color:#1c1917; }
+  .fallback code { background:#efece4; padding:.1rem .35rem; border-radius:.25rem; }
 </style>
 </head>
 <body>
-<main>
-  <h1>拾页 NavHub · API 参考</h1>
-  <p class="lead">共 ${counts.total} 个接口：${counts.total - counts.admin} 个公开可读，${counts.admin} 个需要管理员会话。</p>
-  <div class="meta">
-    <span class="chip">机器可读规范：<a href="/api/openapi.json">/api/openapi.json</a></span>
-    <span class="chip">OpenAPI ${escapeHtml(spec.openapi)}</span>
-  </div>
-${sections}
-  <footer>
-    本页由 <code>scripts/gen-openapi.mjs</code> 从 <code>server/routes.mjs</code> 生成，
-    改接口后重跑脚本即可。
-  </footer>
-</main>
+<div id="fallback" class="fallback">
+  <h1>接口参考没能加载出来</h1>
+  <p>Scalar 的前端文件没取到（本地没装 <code>@scalar/api-reference</code>，CDN 也不通）。
+     规范文件本身在本地，直接打开就行：</p>
+  <p><a href="/api/openapi.json">/api/openapi.json</a></p>
+</div>
+<script id="api-reference" data-url="/api/openapi.json"></script>
+<script src="/api/docs/scalar.js"
+        onerror="this.onerror=null;this.src='https://cdn.jsdelivr.net/npm/@scalar/api-reference'"></script>
+<script>
+  // Scalar 加载成功后 window.Scalar 才会存在；没加载出来就把兜底提示显示出来。
+  setTimeout(function () {
+    if (typeof window.Scalar === 'undefined') {
+      document.getElementById('fallback').style.display = 'block';
+    }
+  }, 8000);
+</script>
 </body>
 </html>
 `;

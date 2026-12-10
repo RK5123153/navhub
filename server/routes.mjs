@@ -748,6 +748,31 @@ export function registerRoutes(router, ctx) {
     });
     res.end(readFileSync(file));
   });
+
+  /**
+   * Scalar 的浏览器端 bundle。
+   *
+   * 从 node_modules 里读出来直接发出去：这样接口文档**不依赖任何 CDN**
+   * （局域网部署常在到不了 jsdelivr 的网络里），用的又确实是官方包，
+   * 而不是自己搓一份表格页。
+   */
+  router.add('GET', '/api/docs/scalar.js', (req, res) => {
+    if (!existsSync(ctx.scalarBundle)) {
+      sendError(
+        res,
+        404,
+        'scalar-missing',
+        '没找到 Scalar 的前端文件，跑一次 npm install 装上 @scalar/api-reference。',
+      );
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': 'text/javascript; charset=utf-8',
+      // 4MB 的大文件，让浏览器缓存住，别每次开文档都重下。
+      'Cache-Control': 'public, max-age=604800',
+    });
+    res.end(readFileSync(ctx.scalarBundle));
+  });
 }
 
 export { StoreError };
