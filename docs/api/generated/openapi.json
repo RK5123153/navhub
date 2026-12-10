@@ -1,0 +1,1449 @@
+{
+  "x-generated": {
+    "by": "scripts/gen-openapi.mjs",
+    "sources": [
+      "server/routes.mjs"
+    ],
+    "sourceHash": "8e66914c7b87a3eb"
+  },
+  "openapi": "3.1.0",
+  "info": {
+    "title": "拾页 NavHub API",
+    "version": "1.0.0",
+    "description": "NavHub 的后端接口。**读公开**：不登录也能调用所有 GET 接口（浏览、搜索、统计、导出）。**写要管理员**：其余接口需要管理员会话（Cookie `navhub_session`）。\n\n本文件由 `scripts/gen-openapi.mjs` 从 `server/routes.mjs` 生成 —— 代码是唯一真相源。"
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:8787",
+      "description": "本机"
+    }
+  ],
+  "tags": [
+    {
+      "name": "身份"
+    },
+    {
+      "name": "收藏"
+    },
+    {
+      "name": "分类"
+    },
+    {
+      "name": "标签"
+    },
+    {
+      "name": "检索"
+    },
+    {
+      "name": "快照"
+    },
+    {
+      "name": "备份与导入"
+    },
+    {
+      "name": "设置"
+    },
+    {
+      "name": "统计"
+    },
+    {
+      "name": "图标"
+    },
+    {
+      "name": "链接检测"
+    },
+    {
+      "name": "迁移"
+    },
+    {
+      "name": "整库"
+    },
+    {
+      "name": "原始库导出"
+    }
+  ],
+  "paths": {
+    "/api/auth/session": {
+      "get": {
+        "tags": [
+          "身份"
+        ],
+        "summary": "查当前身份",
+        "description": "有会话就是管理员，没有就是游客。游客照样能调所有读接口。",
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/auth/challenge": {
+      "post": {
+        "tags": [
+          "身份"
+        ],
+        "summary": "取一个一次性签名挑战",
+        "description": "私钥登录的第一步。返回 32 字节随机 nonce 与它的 challengeId；nonce 用掉即废、2 分钟过期，所以签名不能重放。",
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/auth/verify": {
+      "post": {
+        "tags": [
+          "身份"
+        ],
+        "summary": "验签换管理员会话",
+        "description": "把私钥对 nonce 的签名回传，服务端用公钥验签，通过则下发会话 Cookie。私钥全程不经过网络。",
+        "security": [],
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "signature": {
+                    "type": "string",
+                    "description": "base64 的 64 字节 Ed25519 签名"
+                  },
+                  "challengeId": {
+                    "type": "string",
+                    "description": "挑战 id"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/auth/recover": {
+      "post": {
+        "tags": [
+          "身份"
+        ],
+        "summary": "用恢复码换一把新密钥",
+        "description": "私钥丢了时的救命通道。恢复码正确则吊销全部旧公钥、生成新密钥对，并把新私钥返回一次（只此一次）。所有已有会话同时作废。",
+        "security": [],
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "description": "生成密钥时打印的 32 位十六进制恢复码"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/auth/keys": {
+      "get": {
+        "tags": [
+          "身份"
+        ],
+        "summary": "列出已登记的管理员公钥",
+        "description": "每台设备一把公钥，可以单独吊销。只返回公钥，私钥不在服务器上。",
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "身份"
+        ],
+        "summary": "登记一把新的管理员公钥",
+        "description": "为另一台设备登记公钥。登记后那台设备就能用它的私钥登录。多设备场景下按设备各登记一把。",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "label": {
+                    "type": "string",
+                    "description": "给人看的名字"
+                  },
+                  "publicKeyPem": {
+                    "type": "string",
+                    "description": "SPKI 格式的 PEM 公钥"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/auth/keys/{id}": {
+      "delete": {
+        "tags": [
+          "身份"
+        ],
+        "summary": "吊销一把管理员公钥",
+        "description": "吊销后那把私钥不能再登录（私钥泄露时用它止血）。",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "公钥 id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/auth/login": {
+      "post": {
+        "tags": [
+          "身份"
+        ],
+        "summary": "用管理员口令登录",
+        "description": "口令是服务端启动时打印的那个。口令在局域网 HTTP 下是明文传输的，只在可信网络里用。同一 IP 每分钟最多失败 5 次。",
+        "security": [],
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "password": {
+                    "type": "string",
+                    "description": "管理员口令"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/auth/logout": {
+      "post": {
+        "tags": [
+          "身份"
+        ],
+        "summary": "退出管理员身份",
+        "description": "销毁当前会话并清掉 Cookie。没有会话时是无害的空操作。",
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/bootstrap": {
+      "get": {
+        "tags": [
+          "其它"
+        ],
+        "summary": "全量拉取收藏、分类与设置",
+        "description": "前端首屏用这个接口把整个库读进内存。收藏量很大时它比 /api/search 重，但换来一次读全。",
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/migrate": {
+      "post": {
+        "tags": [
+          "迁移"
+        ],
+        "summary": "一次性迁移（只对空库有意义）",
+        "description": "把浏览器 localStorage 里的老数据搬进数据库。库里已有数据时返回 409。",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "store": {
+                    "type": "string",
+                    "description": "{ version, categories[], bookmarks[] }"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/bookmarks": {
+      "post": {
+        "tags": [
+          "收藏"
+        ],
+        "summary": "新增一条收藏",
+        "description": "服务端负责 id、时间戳与排序号，所以客户端不必也不该自己造这些。网址会先做规范化，判重键是规范化后的完整网址。",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "inbox": {
+                    "type": "string",
+                    "description": "是否先丢进收集箱"
+                  },
+                  "tags": {
+                    "type": "string",
+                    "description": "标签数组"
+                  },
+                  "categoryId": {
+                    "type": "string",
+                    "description": "分类 id"
+                  },
+                  "notes": {
+                    "type": "string",
+                    "description": "备注"
+                  },
+                  "description": {
+                    "type": "string",
+                    "description": "一句话描述"
+                  },
+                  "url": {
+                    "type": "string",
+                    "description": "网址"
+                  },
+                  "name": {
+                    "type": "string",
+                    "description": "站名"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/bookmarks/bulk": {
+      "post": {
+        "tags": [
+          "收藏"
+        ],
+        "summary": "批量操作收藏",
+        "description": "一次处理多条：移动分类、删除、设常用、改标签、进/出收集箱、归档。",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "payload": {
+                    "type": "string",
+                    "description": "各 action 的参数"
+                  },
+                  "action": {
+                    "type": "string",
+                    "description": "move | delete | favorite | tag | restore | inbox | archive"
+                  },
+                  "ids": {
+                    "type": "string",
+                    "description": "收藏 id 数组"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/bookmarks/reorder": {
+      "post": {
+        "tags": [
+          "收藏"
+        ],
+        "summary": "写入手动排序",
+        "description": "拖拽排序或上移下移之后调用。手动顺序是全局一条序列，不是每个分类一条。",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "pairs": {
+                    "type": "string",
+                    "description": "[{ id, order }]"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/bookmarks/{id}": {
+      "patch": {
+        "tags": [
+          "收藏"
+        ],
+        "summary": "编辑一条收藏",
+        "description": "字段按传入的更新，未传的保持原样。",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "收藏 id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "tags": {
+                    "type": "string",
+                    "description": "标签数组"
+                  },
+                  "categoryId": {
+                    "type": "string",
+                    "description": "分类 id"
+                  },
+                  "notes": {
+                    "type": "string",
+                    "description": "备注"
+                  },
+                  "description": {
+                    "type": "string",
+                    "description": "描述"
+                  },
+                  "url": {
+                    "type": "string",
+                    "description": "网址"
+                  },
+                  "name": {
+                    "type": "string",
+                    "description": "站名"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "收藏"
+        ],
+        "summary": "删除一条收藏（进回收站）",
+        "description": "软删除：收藏还在库里，只是标记为已删除。可以在回收站里还原，或彻底删除。",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "收藏 id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/bookmarks/{id}/restore": {
+      "post": {
+        "tags": [
+          "收藏"
+        ],
+        "summary": "从回收站还原",
+        "description": "",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "收藏 id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/bookmarks/{id}/purge": {
+      "delete": {
+        "tags": [
+          "收藏"
+        ],
+        "summary": "彻底删除（不可还原）",
+        "description": "",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "收藏 id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/bookmarks/{id}/visit": {
+      "post": {
+        "tags": [
+          "收藏"
+        ],
+        "summary": "记录一次访问",
+        "description": "访问次数 +1 并更新时间戳。游客的浏览不计入（统计只反映管理员自己的使用）。",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "收藏 id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/bookmarks/{id}/favorite": {
+      "post": {
+        "tags": [
+          "收藏"
+        ],
+        "summary": "切换「常用」标记",
+        "description": "",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "收藏 id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/bookmarks/{id}/tags": {
+      "post": {
+        "tags": [
+          "收藏"
+        ],
+        "summary": "设置一条收藏的标签",
+        "description": "整体替换该收藏的标签集合，不是追加。",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "收藏 id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "tags": {
+                    "type": "string",
+                    "description": "标签数组"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/categories": {
+      "post": {
+        "tags": [
+          "分类"
+        ],
+        "summary": "新增分类",
+        "description": "不传 parentId 是一级分类，传了就是二级分类。",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "parentId": {
+                    "type": "string",
+                    "description": "父分类 id（不传即一级）"
+                  },
+                  "name": {
+                    "type": "string",
+                    "description": "分类名"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/categories/{id}": {
+      "patch": {
+        "tags": [
+          "分类"
+        ],
+        "summary": "重命名分类",
+        "description": "",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "分类 id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "description": "新名字"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "分类"
+        ],
+        "summary": "删除分类",
+        "description": "其下的收藏移入「未分类」。删一级分类会连同它的二级分类一起删。",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "分类 id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/search": {
+      "get": {
+        "tags": [
+          "检索"
+        ],
+        "summary": "全文检索与组合筛选",
+        "description": "服务端 FTS5 全文索引（站名 / 描述 / 备注 / 网址 / 标签 / 分类名）。少于三个字符的查询自动退回 LIKE 匹配。支持分类、标签、常用、链接状态、收集箱、回收站的组合筛选与分页。",
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/tags": {
+      "get": {
+        "tags": [
+          "标签"
+        ],
+        "summary": "列出所有标签与各自的使用次数",
+        "description": "",
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/backup/export": {
+      "get": {
+        "tags": [
+          "备份与导入"
+        ],
+        "summary": "导出完整备份（JSON）",
+        "description": "NavHub 自己的无损备份格式，含收藏、分类层级、备注、标签、常用标记、访问次数、主题与单词进度。可以原样恢复回来。",
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/backup/export-html": {
+      "get": {
+        "tags": [
+          "备份与导入"
+        ],
+        "summary": "导出为浏览器书签（HTML）",
+        "description": "Netscape 书签格式：分类变成文件夹、收藏带上描述与标签。可直接导入 Chrome / Edge / Firefox / Safari。备注、访问次数这类 NavHub 专有信息不在里面（只在完整备份里）。",
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/backup/import": {
+      "post": {
+        "tags": [
+          "备份与导入"
+        ],
+        "summary": "从备份文件恢复",
+        "description": "原样恢复，不经过导入物化流水线——所以备注、标签、访问次数、分类层级、书签 id 全部保住。",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "onboardingSeen": {
+                    "type": "string",
+                    "description": "是否看过引导"
+                  },
+                  "words": {
+                    "type": "string",
+                    "description": "已掌握的词"
+                  },
+                  "theme": {
+                    "type": "string",
+                    "description": "light | dark"
+                  },
+                  "store": {
+                    "type": "string",
+                    "description": "{ version, categories[], bookmarks[] }"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/store/replace": {
+      "post": {
+        "tags": [
+          "整库"
+        ],
+        "summary": "整库替换",
+        "description": "把给定的 store 整体写进库，旧的全部丢掉。导入覆盖模式与恢复示例数据都走它。",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "store": {
+                    "type": "string",
+                    "description": "{ version, categories[], bookmarks[] }"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/snapshots": {
+      "get": {
+        "tags": [
+          "快照"
+        ],
+        "summary": "列出快照",
+        "description": "最多 3 份：手动 2 份、自动 1 份。每份存的是相对基座的增量，所以体积很小。",
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "快照"
+        ],
+        "summary": "存一份快照",
+        "description": "reason 为 manual 是手动快照（手动链额度 2），其它值是自动快照（自动链额度 1）。",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "description": "manual | before-import | before-bulk-delete"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/snapshots/{id}/rollback": {
+      "post": {
+        "tags": [
+          "快照"
+        ],
+        "summary": "恢复到某份快照",
+        "description": "收藏、分类、标签、访问次数一起回到那一刻。整个写回在一个事务里完成，要么全成功要么原样不动。",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "快照 id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/snapshots/{id}": {
+      "delete": {
+        "tags": [
+          "快照"
+        ],
+        "summary": "删掉一份快照",
+        "description": "",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "快照 id",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/links/check": {
+      "post": {
+        "tags": [
+          "链接检测"
+        ],
+        "summary": "检测链接是否还活着",
+        "description": "服务端发 HEAD 请求（并发 8、单站超时 5 秒）。结果区分「超时 / 连不上 / HTTP 状态码」，但只标「疑似失效」不断言已失效。",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "ids": {
+                    "type": "string",
+                    "description": "收藏 id 数组"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/stats": {
+      "get": {
+        "tags": [
+          "统计"
+        ],
+        "summary": "访问统计",
+        "description": "近 N 天的访问趋势、分类分布与 Top 收藏。N 默认 30，范围 7–365。",
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/favicon": {
+      "get": {
+        "tags": [
+          "图标"
+        ],
+        "summary": "取站点的 favicon",
+        "description": "服务端抓取并缓存（第二次起秒开，抓不到也缓存负结果）。只抓已收藏的域名。",
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/settings": {
+      "get": {
+        "tags": [
+          "设置"
+        ],
+        "summary": "读设置",
+        "description": "主题、单词进度、首页模块配置、引导状态等。",
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "设置"
+        ],
+        "summary": "写设置",
+        "description": "只写请求里显式带了的字段。",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "onboardingSeen": {
+                    "type": "string",
+                    "description": "是否看过引导"
+                  },
+                  "themeId": {
+                    "type": "string",
+                    "description": "主题 id"
+                  },
+                  "homeModules": {
+                    "type": "string",
+                    "description": "首页模块配置"
+                  },
+                  "wordsReview": {
+                    "type": "string",
+                    "description": "复习进度"
+                  },
+                  "words": {
+                    "type": "string",
+                    "description": "已掌握的词"
+                  },
+                  "theme": {
+                    "type": "string",
+                    "description": "light | dark"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/export/raw": {
+      "get": {
+        "tags": [
+          "原始库导出"
+        ],
+        "summary": "导出原始 SQLite 库文件",
+        "description": "管理员专属：这个 .db 里含 sessions 表，也就是管理员的会话凭证——游客拿到就等于拿到管理员权限。数据出问题时把它交给开发者分析用。",
+        "security": [
+          {
+            "sessionCookie": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/docs": {
+      "get": {
+        "tags": [
+          "其它"
+        ],
+        "summary": "接口参考页",
+        "description": "零依赖的静态页，由 scripts/gen-openapi.mjs 从路由表生成。",
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    },
+    "/api/openapi.json": {
+      "get": {
+        "tags": [
+          "其它"
+        ],
+        "summary": "OpenAPI 3.1 规范",
+        "description": "机器可读版本，同一份生成物。",
+        "security": [],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "成功"
+          },
+          "401": {
+            "description": "需要管理员登录（code: admin-required）"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "sessionCookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "navhub_session",
+        "description": "管理员会话 Cookie。登录（口令 / 私钥 / 恢复码）后由服务端下发。"
+      }
+    }
+  }
+}

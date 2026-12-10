@@ -1,4 +1,5 @@
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync, statSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { STORE_VERSION, UNCATEGORIZED_ID } from '../shared/constants.mjs';
 import {
   addBookmark,
@@ -185,6 +186,7 @@ export function registerRoutes(router, ctx) {
    * 整个应用只有**一个**管理员账号，所以「有没有会话」就等于「是不是管理员」，
    * 不需要角色表。游客拿到的是 `{ isAdmin: false }`——读照样放行。
    */
+  // @api 查当前身份 | 有会话就是管理员，没有就是游客。游客照样能调所有读接口。
   router.add('GET', '/api/auth/session', (req, res) => {
     sendJson(res, 200, { isAdmin: readSession(db, req) !== null });
   });
@@ -195,6 +197,7 @@ export function registerRoutes(router, ctx) {
    * 密钥登录的第一步：服务端给一个一次性 nonce，浏览器用私钥签它。
    * nonce 两分钟过期、用掉即废，所以签名不能重放。
    */
+  // @api 取一个一次性签名挑战 | 私钥登录的第一步。返回 32 字节随机 nonce 与它的 challengeId；nonce 用掉即废、2 分钟过期，所以签名不能重放。
   router.add('POST', '/api/auth/challenge', (req, res) => {
     sendJson(res, 200, issueChallenge());
   }, { auth: 'public' });
@@ -204,6 +207,9 @@ export function registerRoutes(router, ctx) {
    *
    * 验签通过才建会话——这与口令登录是等价的强度，但私钥不用过网。
    */
+  // @api 验签换管理员会话 | 把私钥对 nonce 的签名回传，服务端用公钥验签，通过则下发会话 Cookie。私钥全程不经过网络。
+  // @body challengeId: 挑战 id
+  // @body signature: base64 的 64 字节 Ed25519 签名
   router.add('POST', '/api/auth/verify', async (req, res) => {
     const body = await readJsonBody(req);
     const result = verifyChallengeSignature(ctx.adminKeysFile, body.challengeId, body.signature);
@@ -232,6 +238,8 @@ export function registerRoutes(router, ctx) {
    * 私钥丢了时的救命通道：恢复码能铸出一把新密钥（旧的全部吊销）。
    * 它是一把 bearer token，所以按口令登录那样限速。
    */
+  // @api 用恢复码换一把新密钥 | 私钥丢了时的救命通道。恢复码正确则吊销全部旧公钥、生成新密钥对，并把新私钥返回一次（只此一次）。所有已有会话同时作废。
+  // @body code: 生成密钥时打印的 32 位十六进制恢复码
   router.add('POST', '/api/auth/recover', async (req, res) => {
     const ip = req.socket?.remoteAddress ?? 'unknown';
     const waitSeconds = loginRateLimit(ip);
@@ -257,11 +265,15 @@ export function registerRoutes(router, ctx) {
    *
    * 多设备就是多登记几把公钥；哪把泄露了单独吊销哪把。
    */
+  // @api 列出已登记的管理员公钥 | 每台设备一把公钥，可以单独吊销。只返回公钥，私钥不在服务器上。
   router.add('GET', '/api/auth/keys', (req, res) => {
     sendJson(res, 200, { keys: listKeys(ctx.adminKeysFile) });
   });
 
   /** 登记一把新公钥（另一台设备）。 */
+  // @api 登记一把新的管理员公钥 | 为另一台设备登记公钥。登记后那台设备就能用它的私钥登录。多设备场景下按设备各登记一把。
+  // @body publicKeyPem: SPKI 格式的 PEM 公钥
+  // @body label: 给人看的名字
   router.add('POST', '/api/auth/keys', async (req, res) => {
     const body = await readJsonBody(req);
     if (typeof body.publicKeyPem !== 'string' || !body.publicKeyPem.includes('BEGIN PUBLIC KEY')) {
@@ -280,6 +292,8 @@ export function registerRoutes(router, ctx) {
   });
 
   /** 吊销一把公钥。 */
+  // @api 吊销一把管理员公钥 | 吊销后那把私钥不能再登录（私钥泄露时用它止血）。
+  // @param id: 公钥 id
   router.add('DELETE', '/api/auth/keys/:id', (req, res) => {
     if (!revokeKey(ctx.adminKeysFile, req.params.id)) {
       sendError(res, 404, 'key-not-found', '找不到这把密钥。');
@@ -289,6 +303,8 @@ export function registerRoutes(router, ctx) {
   });
 
   // 登录是「进管理」的入口，不能自己拦自己（否则管理员永远登不进来）。
+  // @api 用管理员口令登录 | 口令是服务端启动时打印的那个。口令在局域网 HTTP 下是明文传输的，只在可信网络里用。同一 IP 每分钟最多失败 5 次。
+  // @body password: 管理员口令
   router.add('POST', '/api/auth/login', async (req, res) => {
     const ip = req.socket?.remoteAddress ?? 'unknown';
     const waitSeconds = loginRateLimit(ip);
@@ -315,6 +331,7 @@ export function registerRoutes(router, ctx) {
   }, { auth: 'public' });
 
   // 没有会话时退出是无害的空操作，放行省得前端要先判身份。
+  // @api 退出管理员身份 | 销毁当前会话并清掉 Cookie。没有会话时是无害的空操作。
   router.add('POST', '/api/auth/logout', (req, res) => {
     destroySession(db, req);
     res.setHeader('Set-Cookie', clearSessionCookie(ctx.cookieSecure));
@@ -323,6 +340,7 @@ export function registerRoutes(router, ctx) {
 
   /* ───────────── 全量拉取 ───────────── */
 
+  // @api 全量拉取收藏、分类与设置 | 前端首屏用这个接口把整个库读进内存。收藏量很大时它比 /api/search 重，但换来一次读全。
   router.add('GET', '/api/bootstrap', (req, res) => {
     const store = loadStore(db);
     const snapshots = listSnapshots(db);
@@ -350,6 +368,8 @@ export function registerRoutes(router, ctx) {
 
   /* ───────────── 一次性迁移 ───────────── */
 
+  // @api 一次性迁移（只对空库有意义） | 把浏览器 localStorage 里的老数据搬进数据库。库里已有数据时返回 409。
+  // @body store: { version, categories[], bookmarks[] }
   router.add('POST', '/api/migrate', async (req, res) => {
     if (!isLibraryEmpty(db)) {
       sendError(res, 409, 'library-not-empty', '库里已经有数据了，不能再迁移。');
@@ -373,17 +393,31 @@ export function registerRoutes(router, ctx) {
 
   /* ───────────── 收藏 ───────────── */
 
+  // @api 新增一条收藏 | 服务端负责 id、时间戳与排序号，所以客户端不必也不该自己造这些。网址会先做规范化，判重键是规范化后的完整网址。
+  // @body name: 站名
+  // @body url: 网址
+  // @body description: 一句话描述
+  // @body notes: 备注
+  // @body categoryId: 分类 id
+  // @body tags: 标签数组
+  // @body inbox: 是否先丢进收集箱
   router.add('POST', '/api/bookmarks', async (req, res) => {
     const body = await readJsonBody(req);
     sendJson(res, 201, { bookmark: addBookmark(db, body) });
   });
 
+  // @api 批量操作收藏 | 一次处理多条：移动分类、删除、设常用、改标签、进/出收集箱、归档。
+  // @body ids: 收藏 id 数组
+  // @body action: move | delete | favorite | tag | restore | inbox | archive
+  // @body payload: 各 action 的参数
   router.add('POST', '/api/bookmarks/bulk', async (req, res) => {
     const body = await readJsonBody(req);
     const affected = bulkAction(db, body.ids, body.action, body.payload ?? {});
     sendJson(res, 200, { affected });
   });
 
+  // @api 写入手动排序 | 拖拽排序或上移下移之后调用。手动顺序是全局一条序列，不是每个分类一条。
+  // @body pairs: [{ id, order }]
   router.add('POST', '/api/bookmarks/reorder', async (req, res) => {
     const body = await readJsonBody(req);
     if (!Array.isArray(body.pairs)) {
@@ -394,33 +428,54 @@ export function registerRoutes(router, ctx) {
     sendJson(res, 200, { ok: true });
   });
 
+  // @api 编辑一条收藏 | 字段按传入的更新，未传的保持原样。
+  // @param id: 收藏 id
+  // @body name: 站名
+  // @body url: 网址
+  // @body description: 描述
+  // @body notes: 备注
+  // @body categoryId: 分类 id
+  // @body tags: 标签数组
   router.add('PATCH', '/api/bookmarks/:id', async (req, res) => {
     const body = await readJsonBody(req);
     sendJson(res, 200, { bookmark: updateBookmark(db, req.params.id, body) });
   });
 
+  // @api 删除一条收藏（进回收站） | 软删除：收藏还在库里，只是标记为已删除。可以在回收站里还原，或彻底删除。
+  // @param id: 收藏 id
   router.add('DELETE', '/api/bookmarks/:id', (req, res) => {
     softDeleteBookmark(db, req.params.id);
     sendNoContent(res);
   });
 
+  // @api 从回收站还原
+  // @param id: 收藏 id
   router.add('POST', '/api/bookmarks/:id/restore', (req, res) => {
     sendJson(res, 200, { bookmark: restoreBookmark(db, req.params.id) });
   });
 
+  // @api 彻底删除（不可还原）
+  // @param id: 收藏 id
   router.add('DELETE', '/api/bookmarks/:id/purge', (req, res) => {
     purgeBookmark(db, req.params.id);
     sendNoContent(res);
   });
 
+  // @api 记录一次访问 | 访问次数 +1 并更新时间戳。游客的浏览不计入（统计只反映管理员自己的使用）。
+  // @param id: 收藏 id
   router.add('POST', '/api/bookmarks/:id/visit', (req, res) => {
     sendJson(res, 200, recordVisit(db, req.params.id));
   });
 
+  // @api 切换「常用」标记
+  // @param id: 收藏 id
   router.add('POST', '/api/bookmarks/:id/favorite', (req, res) => {
     sendJson(res, 200, { bookmark: toggleFavorite(db, req.params.id) });
   });
 
+  // @api 设置一条收藏的标签 | 整体替换该收藏的标签集合，不是追加。
+  // @param id: 收藏 id
+  // @body tags: 标签数组
   router.add('POST', '/api/bookmarks/:id/tags', async (req, res) => {
     const body = await readJsonBody(req);
     setBookmarkTags(db, req.params.id, body.tags);
@@ -429,33 +484,44 @@ export function registerRoutes(router, ctx) {
 
   /* ───────────── 分类 ───────────── */
 
+  // @api 新增分类 | 不传 parentId 是一级分类，传了就是二级分类。
+  // @body name: 分类名
+  // @body parentId: 父分类 id（不传即一级）
   router.add('POST', '/api/categories', async (req, res) => {
     const body = await readJsonBody(req);
     sendJson(res, 201, { category: addCategory(db, body.name, body.parentId ?? null) });
   });
 
+  // @api 重命名分类
+  // @param id: 分类 id
+  // @body name: 新名字
   router.add('PATCH', '/api/categories/:id', async (req, res) => {
     const body = await readJsonBody(req);
     sendJson(res, 200, { category: renameCategory(db, req.params.id, body.name) });
   });
 
+  // @api 删除分类 | 其下的收藏移入「未分类」。删一级分类会连同它的二级分类一起删。
+  // @param id: 分类 id
   router.add('DELETE', '/api/categories/:id', (req, res) => {
     sendJson(res, 200, deleteCategory(db, req.params.id));
   });
 
   /* ───────────── 搜索与标签 ───────────── */
 
+  // @api 全文检索与组合筛选 | 服务端 FTS5 全文索引（站名 / 描述 / 备注 / 网址 / 标签 / 分类名）。少于三个字符的查询自动退回 LIKE 匹配。支持分类、标签、常用、链接状态、收集箱、回收站的组合筛选与分页。
   router.add('GET', '/api/search', (req, res) => {
     const params = Object.fromEntries(req.parsedUrl.searchParams.entries());
     sendJson(res, 200, searchBookmarks(db, params));
   });
 
+  // @api 列出所有标签与各自的使用次数
   router.add('GET', '/api/tags', (req, res) => {
     sendJson(res, 200, { tags: loadTagCounts(db) });
   });
 
   /* ───────────── 备份 ───────────── */
 
+  // @api 导出完整备份（JSON） | NavHub 自己的无损备份格式，含收藏、分类层级、备注、标签、常用标记、访问次数、主题与单词进度。可以原样恢复回来。
   router.add('GET', '/api/backup/export', (req, res) => {
     const store = loadStore(db);
     const settings = readUserSettings(db);
@@ -489,6 +555,7 @@ export function registerRoutes(router, ctx) {
    * **对游客开放**：这是「把收藏复制一份到自己的浏览器」的路子，
    * 只读不写，不该要求管理员身份。完整备份 JSON 同理。
    */
+  // @api 导出为浏览器书签（HTML） | Netscape 书签格式：分类变成文件夹、收藏带上描述与标签。可直接导入 Chrome / Edge / Firefox / Safari。备注、访问次数这类 NavHub 专有信息不在里面（只在完整备份里）。
   router.add('GET', '/api/backup/export-html', (req, res) => {
     const store = loadStore(db);
     const html = buildBookmarksHtml(store);
@@ -502,6 +569,11 @@ export function registerRoutes(router, ctx) {
     res.end(html);
   });
 
+  // @api 从备份文件恢复 | 原样恢复，不经过导入物化流水线——所以备注、标签、访问次数、分类层级、书签 id 全部保住。
+  // @body store: { version, categories[], bookmarks[] }
+  // @body theme: light | dark
+  // @body words: 已掌握的词
+  // @body onboardingSeen: 是否看过引导
   router.add('POST', '/api/backup/import', async (req, res) => {
     const body = await readJsonBody(req);
     if (!body.store || !Array.isArray(body.store.bookmarks)) {
@@ -513,6 +585,8 @@ export function registerRoutes(router, ctx) {
     sendJson(res, 200, { report: body.report ?? null });
   });
 
+  // @api 整库替换 | 把给定的 store 整体写进库，旧的全部丢掉。导入覆盖模式与恢复示例数据都走它。
+  // @body store: { version, categories[], bookmarks[] }
   router.add('POST', '/api/store/replace', async (req, res) => {
     const body = await readJsonBody(req);
     if (!body.store || !Array.isArray(body.store.bookmarks)) {
@@ -525,10 +599,13 @@ export function registerRoutes(router, ctx) {
 
   /* ───────────── 快照 ───────────── */
 
+  // @api 列出快照 | 最多 3 份：手动 2 份、自动 1 份。每份存的是相对基座的增量，所以体积很小。
   router.add('GET', '/api/snapshots', (req, res) => {
     sendJson(res, 200, { items: listSnapshots(db) });
   });
 
+  // @api 存一份快照 | reason 为 manual 是手动快照（手动链额度 2），其它值是自动快照（自动链额度 1）。
+  // @body reason: manual | before-import | before-bulk-delete
   router.add('POST', '/api/snapshots', async (req, res) => {
     const body = await readJsonBody(req);
     const reason = SNAPSHOT_REASONS.has(body.reason) ? body.reason : 'manual';
@@ -536,6 +613,8 @@ export function registerRoutes(router, ctx) {
     sendJson(res, 201, { snapshot });
   });
 
+  // @api 恢复到某份快照 | 收藏、分类、标签、访问次数一起回到那一刻。整个写回在一个事务里完成，要么全成功要么原样不动。
+  // @param id: 快照 id
   router.add('POST', '/api/snapshots/:id/rollback', async (req, res) => {
     const ok = rollbackSnapshot(ctx, db, req.params.id);
     if (!ok) {
@@ -545,6 +624,8 @@ export function registerRoutes(router, ctx) {
     sendJson(res, 200, { ok: true });
   });
 
+  // @api 删掉一份快照
+  // @param id: 快照 id
   router.add('DELETE', '/api/snapshots/:id', (req, res) => {
     deleteSnapshot(db, req.params.id);
     sendNoContent(res);
@@ -552,6 +633,8 @@ export function registerRoutes(router, ctx) {
 
   /* ───────────── 失效链接检测 ───────────── */
 
+  // @api 检测链接是否还活着 | 服务端发 HEAD 请求（并发 8、单站超时 5 秒）。结果区分「超时 / 连不上 / HTTP 状态码」，但只标「疑似失效」不断言已失效。
+  // @body ids: 收藏 id 数组
   router.add('POST', '/api/links/check', async (req, res) => {
     const body = await readJsonBody(req);
     const results = await checkLinks(db, body.ids);
@@ -560,13 +643,14 @@ export function registerRoutes(router, ctx) {
 
   /* ───────────── 访问统计 ───────────── */
 
+  // @api 访问统计 | 近 N 天的访问趋势、分类分布与 Top 收藏。N 默认 30，范围 7–365。
   router.add('GET', '/api/stats', (req, res) => {
     const days = Number(req.parsedUrl.searchParams.get('days')) || 30;
     sendJson(res, 200, loadStats(db, Math.min(Math.max(days, 7), 365)));
   });
 
   /* ───────────── favicon ───────────── */
-
+  // @api 取站点的 favicon | 服务端抓取并缓存（第二次起秒开，抓不到也缓存负结果）。只抓已收藏的域名。
   router.add('GET', '/api/favicon', async (req, res) => {
     const domain = req.parsedUrl.searchParams.get('domain') ?? '';
     const bookmarks = loadBookmarks(db);
@@ -587,10 +671,18 @@ export function registerRoutes(router, ctx) {
 
   /* ───────────── 设置 ───────────── */
 
+  // @api 读设置 | 主题、单词进度、首页模块配置、引导状态等。
   router.add('GET', '/api/settings', (req, res) => {
     sendJson(res, 200, { settings: readUserSettings(db) });
   });
 
+  // @api 写设置 | 只写请求里显式带了的字段。
+  // @body theme: light | dark
+  // @body words: 已掌握的词
+  // @body wordsReview: 复习进度
+  // @body homeModules: 首页模块配置
+  // @body themeId: 主题 id
+  // @body onboardingSeen: 是否看过引导
   router.add('PUT', '/api/settings', async (req, res) => {
     const body = await readJsonBody(req);
     writeUserSettings(db, body);
@@ -606,6 +698,7 @@ export function registerRoutes(router, ctx) {
    * 的会话 token——游客拿到这个文件就等于拿到了管理员凭证。
    * 所以它虽然是个 GET（不改数据），却要显式标成 admin。
    */
+  // @api 导出原始 SQLite 库文件 | 管理员专属：这个 .db 里含 sessions 表，也就是管理员的会话凭证——游客拿到就等于拿到管理员权限。数据出问题时把它交给开发者分析用。
   router.add('GET', '/api/export/raw', (req, res) => {
     res.writeHead(200, {
       'Content-Type': 'application/octet-stream',
@@ -616,6 +709,45 @@ export function registerRoutes(router, ctx) {
     });
     res.end(readFileSync(ctx.dbFile));
   }, { auth: 'admin' });
+
+  /* ───────────── 接口文档 ───────────── */
+
+  /**
+   * API 参考页与 OpenAPI 规范。
+   *
+   * 两者都是**生成物**（`scripts/gen-openapi.mjs` 从路由表 + 描述覆盖层产出），
+   * 所以这里只是把文件读出来发出去——不重新生成，免得服务端和仓库里的产物不一致。
+   *
+   * **公开可读**：接口文档不是用户数据，游客看得到没有坏处；
+   * 而「导出原始库文件」那种真正要管理员的接口，在文档里已标注了权限。
+   */
+  // @api 接口参考页 | 零依赖的静态页，由 scripts/gen-openapi.mjs 从路由表生成。
+  router.add('GET', '/api/docs', (req, res) => {
+    const file = join(ctx.docsDir, 'api', 'generated', 'index.html');
+    if (!existsSync(file)) {
+      sendError(res, 404, 'docs-not-generated', '接口文档还没生成，跑一下 npm run gen:api。');
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+    });
+    res.end(readFileSync(file));
+  });
+
+  // @api OpenAPI 3.1 规范 | 机器可读版本，同一份生成物。
+  router.add('GET', '/api/openapi.json', (req, res) => {
+    const file = join(ctx.docsDir, 'api', 'generated', 'openapi.json');
+    if (!existsSync(file)) {
+      sendError(res, 404, 'docs-not-generated', '接口规范还没生成，跑一下 npm run gen:api。');
+      return;
+    }
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+    });
+    res.end(readFileSync(file));
+  });
 }
 
 export { StoreError };

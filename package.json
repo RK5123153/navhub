@@ -11,7 +11,9 @@
     "start": "node server/index.mjs",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "admin:keygen": "node scripts/admin-keygen.mjs"
+    "admin:keygen": "node scripts/admin-keygen.mjs",
+    "gen:api": "node scripts/gen-openapi.mjs",
+    "docs:check": "node scripts/gen-openapi.mjs --check"
   },
   "dependencies": {
     "lucide-react": "^0.468.0",

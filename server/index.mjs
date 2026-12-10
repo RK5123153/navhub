@@ -40,6 +40,8 @@ const AUTH_FILE = join(DATA_DIR, '.auth');
 /** 管理员公钥库。**只有公钥**——私钥在用户自己手里，不在服务器上。 */
 const ADMIN_KEYS_FILE = join(DATA_DIR, 'admin-keys.json');
 const DIST_DIR = resolve(process.env.NAVHUB_DIST_DIR ?? join(PROJECT_ROOT, 'dist'));
+/** 设计文档目录：接口参考页与 OpenAPI 规范放在 docs/api/ 下（生成物）。 */
+const DOCS_DIR = resolve(process.env.NAVHUB_DOCS_DIR ?? join(PROJECT_ROOT, 'docs'));
 
 const HOST = process.env.HOST ?? '127.0.0.1';
 const PORT = Number(process.env.PORT ?? 8787);
@@ -76,6 +78,7 @@ async function main() {
     dbFile: DB_FILE,
     backupDir: BACKUP_DIR,
     adminKeysFile: ADMIN_KEYS_FILE,
+    docsDir: DOCS_DIR,
     passwordRecord,
     cookieSecure: process.env.NAVHUB_COOKIE_SECURE === '1',
   };
