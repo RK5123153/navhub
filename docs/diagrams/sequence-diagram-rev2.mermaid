@@ -1,0 +1,357 @@
+%% ⚠️ 本文已作废，仅作历史参考。
+%% 它对应的是 localStorage 时代的架构方案，与现在的服务端 SQLite 实现对不上。
+%% 当前有效的文档见 ../plans/ 与 ../README.md。
+%% 拾页 NavHub · 时序图（修订版：公开上线前提）
+%% 来源：docs/architecture/architecture-rev2-public-launch.md §7
+
+
+%% 变更：删「剪贴板迁移码」（降 P1）；
+%%      新增「首次导入书签（含降级与报告）」「导出到文件系统（ITP 存活路径）」
+%%           「PWA 安装与容器隔离处理」
+
+%% ============ 7.1 新用户首次导入书签 ============
+sequenceDiagram
+    participant U as 用户
+    participant FG as FirstRunGuide
+    participant IE as ImportExport
+    participant SC as ImportScanner
+    participant PV as ImportPreviewDialog
+    participant MT as ImportMaterializer
+    participant SS as SnapshotStore
+    participant UB as useBookmarks
+    participant ST as StorageUtil
+    participant RD as ImportResultDialog
+
+    Note over U,FG: —— 步骤 0：首次打开 ——
+    U->>FG: 打开首页（localStorage 无数据）
+    FG->>ST: probeStorage()
+    ST-->>FG: StorageProbe{surface, persisted, isWebKitRisk, isPrivateMode}
+    FG->>FG: 渲染「48 条是示例收藏」+ 导入主按钮<br/>+ 三件必须知道的事（含 Safari 7 天风险 + 安装引导）
+    Note over FG: 安装引导必须前置：「先装到主屏 → 从主屏打开 → 再导入」<br/>（主屏容器与 Safari 隔离，装完是空应用）
+
+    Note over U,SC: —— 步骤 1：选文件 ——
+    U->>FG: 点击「导入浏览器书签」
+    FG->>IE: 打开导入流程（不经过设置页）
+    U->>IE: 选择 bookmarks_2025-11-28.html（3000 条）
+    IE->>IE: 显示「正在读取…」
+    IE->>SC: scanBookmarksHtmlAsync(text, {onProgress, signal})
+    Note over SC: DOMParser 同步解析（不可切片，50-150ms）<br/>随后逐条扫描按 8ms 切片，MessageChannel 让出主线程
+    SC-->>IE: onProgress(1200, 3412) … onProgress(3412, 3412)
+    SC-->>IE: BookmarkHtmlScan{candidates, folders, report, rootContainers}
+
+    alt 整份文件不可用（非 HTML / 无任何 a[href] / 空文件）
+        SC-->>IE: throw ParseError('这个文件里没有找到书签链接…')
+        IE-->>U: 明确报错 + 「重新选择文件」按钮
+    else 扫描成功
+        IE->>ST: estimateStorageChars()
+        ST-->>IE: 当前占用
+        IE->>IE: 容量预检：估算写入后 ≤ 配额×0.9？<br/>超限 → 提示先清理快照，给可执行按钮
+        IE->>IE: isPristineSeed(currentStore)？
+        Note over IE: true → 默认「替换」<br/>false → 默认「合并」
+        IE->>PV: 展示预览（文件夹树 + 条数 + 跳过项统计 + 模式）
+
+        alt 条数 > MAX_BOOKMARKS_SOFT（5000）
+            PV-->>U: 三选项：①选文件夹（默认）②导入前 5000 条 ③仍然全导
+            Note over PV: 条数 > MAX_BOOKMARKS_HARD（7000）→ 选项③禁用<br/>实测 8000 条 → 0 份快照，无法诚实承诺数据安全
+            U->>PV: 勾选文件夹 / 选择选项
+            PV->>PV: 实时计算「已选 N 条 ✓ 在建议上限内」
+        else 条数 ≤ 5000
+            PV-->>U: 模式选择 + 「将清除 48 条示例数据」
+        end
+
+        Note over PV: 预览阶段不写入任何数据<br/>取消则完全无副作用（含不创建快照）
+
+        U->>PV: 确认导入（按钮文案带具体条数）
+        PV-->>IE: { selection, mode }
+
+        IE->>SS: createSnapshot('pre-import', 当前状态)
+        alt 快照成功
+            SS-->>IE: true
+        else 快照失败（配额/压缩不可用）
+            SS-->>IE: false
+            Note over IE: 不阻塞导入（PRD AC7），仅在结果报告中提示<br/>「未能创建导入前快照」
+        end
+
+        IE->>MT: materializeBookmarksAsync(scan, selection, mode==='merge' ? current : null)
+        Note over MT: 根容器透明化 → 剥离「书签栏」等<br/>压平 >2 层 → 记入 flattenedBeyondDepth<br/>判重键 = normalizeUrl 完整结果
+        MT-->>IE: MaterializeResult{store, report, mergeSummary}
+        IE->>IE: verifyReport(report)
+        Note over IE: 开发环境断言：<br/>discovered === imported + skippedTotal<br/>skippedTotal === Σ skippedByReason
+
+        IE->>UB: mode==='merge' ? mergeStore(store) : replaceStore(store)
+        UB->>UB: commit：先写盘
+        alt 落盘成功
+            UB-->>IE: true
+            IE->>RD: 展示结果报告（非 toast）
+            RD-->>U: 「文件共发现 3,412 个链接」<br/>「✓ 成功导入 2,980 条 · 47 个分类」<br/>「⚠ 跳过 432 条」+ 分类明细可展开<br/>「可验算：3,412 = 2,980 + 301 + 89 + 31 + 11」<br/>+ 「立刻导出一份备份」（刚导入最脆弱）<br/>+ 「去整理（批量操作）」
+        else 落盘失败（配额超限）
+            UB-->>IE: false（内存状态未变）
+            IE-->>U: 错误提示 + 「导出备份」按钮 + 「清理快照」按钮<br/>弹窗保持打开
+            Note over IE: 必须提供可点击动作，不能只有文字
+        end
+    end
+
+%% ============ 7.2 导出到文件系统（ITP 唯一存活路径）============
+sequenceDiagram
+    participant U as 用户
+    participant DP as DataSafetyPanel
+    participant IE as ImportExport
+    participant UB as useBookmarks
+    participant UM as useMasteredWords
+    participant TH as useTheme
+    participant BK as BackupUtil
+    participant ST as StorageUtil
+    participant FS as 用户本地文件系统
+
+    Note over U,FS: 导出是唯一跨 ITP / 隐私模式 / 清缓存 / 换设备 全部存活的数据安全路径
+
+    U->>DP: 点击「立即备份」（或结果报告里的「立刻导出一份备份」）
+    DP->>IE: 打开导出确认
+    IE->>UB: 读 store（内存态）
+    UB-->>IE: BookmarkStore
+    IE->>UM: 读 mastered（内存态）
+    UM-->>IE: string[]
+    IE->>TH: 读 theme（内存态）
+    TH-->>IE: ThemeValue
+    Note over IE,TH: 三个 store 均为 commit 语义<br/>内存态 === 磁盘态，可直接读内存
+
+    IE->>IE: 展示内容清单：<br/>收藏 2,980 条 · 分类 47 个 · 单词进度 42 词 · 主题 深色
+    U->>IE: 确认导出
+
+    IE->>BK: buildBackup(store, theme, words)
+    BK-->>IE: NavHubBackup{format:'navhub-backup', formatVersion:1, exportedAt, app, store, theme, words}
+    IE->>BK: serializeBackup(backup)
+    BK-->>IE: JSON 文本（2 空格缩进）
+    IE->>BK: downloadBackup(backup)
+    BK->>BK: new Blob([text], {type:'application/json;charset=utf-8'})
+    BK->>BK: URL.createObjectURL(blob) + <a download> + click
+    BK->>FS: 落盘 navhub-backup-2025-11-28.json
+    FS-->>BK: 完成
+    BK->>BK: URL.revokeObjectURL
+    BK-->>IE: true
+
+    alt 下载成功
+        IE->>ST: writeJson(BACKUP_META_KEY, {lastBackupAt: now})
+        ST-->>IE: true
+        IE-->>U: 「已导出备份（含主题与单词进度）」
+        Note over U: 数据此刻已脱离浏览器存储管辖<br/>ITP 与任何逐出机制都碰不到它
+    else 下载失败（iOS 旧版 / 权限）
+        IE-->>U: 「导出失败」+ 「重试」+ 「改用分享」<br/>（P1：navigator.share({files}) 作为 iOS 替代路径）
+    end
+
+    Note over U,FS: —— 反向：导入备份（单一格式，无 isLegacy）——
+    U->>IE: 选择 navhub-backup-2025-11-28.json
+    IE->>BK: parseBackupJson(text)
+    alt 顶层 format !== 'navhub-backup'
+        BK-->>IE: throw ParseError('这不是拾页 NavHub 导出的备份文件')
+        IE-->>U: 明确报错，不静默包装
+    else 格式正确
+        BK->>BK: parseStoreJson(store, {enforceLimits:false})<br/>宽容解析补齐缺失字段
+        BK-->>IE: ParsedBackup{store, theme?, words?}
+        IE-->>U: 转入预览流程（复用 7.1 的预览 → 物化 → 报告）
+        Note over IE: theme / words 缺失 → 保持当前值不变
+    end
+
+%% ============ 7.3 快照创建（含动态预算与 0 份降级）============
+sequenceDiagram
+    participant APP as App
+    participant US as useSnapshots
+    participant SS as SnapshotStore
+    participant CZ as CompressUtil
+    participant ST as StorageUtil
+    participant UB as useBookmarks
+    participant UM as useMasteredWords
+    participant TH as useTheme
+    participant SL as SnapshotListDialog
+    participant U as 用户
+
+    Note over APP,UM: —— 每日自动快照（启动时，仅一次）——
+    APP->>US: 挂载后 effect
+    US->>SS: shouldCreateDaily()
+    SS->>ST: readJson(SNAPSHOT_INDEX_KEY)
+    ST-->>SS: SnapshotIndex
+    SS-->>US: now - lastDailyAt > 24h
+    US->>UB: 读 store（内存态）
+    US->>UM: 读 mastered（内存态）
+    US->>TH: 读 theme（内存态）
+    US->>SS: createSnapshot('daily', {store, theme, words})
+
+    SS->>CZ: gzipToBase64(JSON.stringify(payload))
+    Note over CZ: 原生 CompressionStream('gzip')<br/>分块 btoa（每块 ≤8192 字节，防栈溢出）
+    CZ-->>SS: base64 字符串
+    SS->>SS: chars = key.length + base64.length
+    SS->>ST: estimateStorageChars()
+    ST-->>SS: mainChars（当前主数据占用）
+
+    SS->>SS: computeBudget(mainChars, chars)
+    Note over SS: 预算 = clamp(配额×40%, 0, 配额 − mainChars − 配额×10%)<br/>份数 = min(10, floor(预算 / chars))<br/>例：5000 条 → 主数据 47.6% → 预算 40% → 4 份<br/>例：8000 条 → 主数据 76.9% → 预算 13.1% < 单份 15.4% → 0 份
+
+    alt 份数 ≥ 1
+        SS->>SS: evictIfNeeded(预算 − chars)
+        Note over SS: 淘汰顺序：最旧 daily → 最旧 pre-rollback<br/>→ 最旧 pre-import（至少保留 1 份 pre-import）
+        SS->>ST: writeRaw(navhub.snapshot.v1.<id>, base64)
+        alt 写入成功
+            SS->>ST: writeJson(SNAPSHOT_INDEX_KEY, 新索引)
+            ST-->>SS: true
+            SS-->>US: true
+            US-->>APP: 静默完成，不弹提示
+        else 配额超限
+            SS->>SS: 再淘汰一轮（清空全部 daily）
+            SS->>ST: 重试写入
+            ST-->>SS: 仍失败则 false
+            SS-->>US: false（调用方仅警告，不阻塞主流程）
+            US-->>APP: 记入面板「快照写入失败」状态，不弹 toast
+        end
+    else 份数 = 0（预算不足 1 份）
+        SS->>SS: 保留最新 1 份 pre-import（即使超预算，它最重要）
+        SS->>SS: 淘汰其余全部
+        SS-->>US: false + budget.affordableCount = 0
+        US-->>SL: 面板显示「快照空间不足，无法自动备份」<br/>+ 「立即导出」按钮（红色）
+        Note over SL: 必须诚实显示 0 份，不得隐藏
+    end
+
+    Note over U,UM: —— 回滚 ——
+    U->>SL: 点击「回滚到此版本」
+    SL->>US: 请求回滚 id
+    US->>SS: rollbackTo(id, commit)
+    SS->>ST: readRaw(navhub.snapshot.v1.<id>)
+    ST-->>SS: base64
+    SS->>CZ: base64ToGunzip(base64)
+    CZ-->>SS: JSON 文本
+    SS->>SS: JSON.parse → SnapshotPayload<br/>失败 → 标记不可用，返回 false
+    SS->>SS: parseStoreJson(payload.store)<br/>宽容解析补齐缺失字段（不做预先迁移）
+    Note over SS: 先存「回滚前」快照，防止回滚错了
+    SS->>SS: createSnapshot('pre-rollback', 当前状态)
+    SS->>UB: commit(解析后的 store)
+    UB-->>SS: boolean
+    alt 落盘成功
+        SS->>UM: replaceMastered(payload.words)
+        SS->>TH: setTheme(payload.theme)
+        SS-->>US: true
+        US-->>SL: true
+        SL-->>U: 「已回滚到 X 的版本」
+    else 落盘失败
+        SS-->>US: false（内存状态未变）
+        SL-->>U: 错误提示 + 可执行动作
+    end
+
+    Note over SL: 快照列表底部常驻：<br/>「快照最多 4 份 · 占用 0.9 MB / 预算 2.0 MB」<br/>显示当前实际可保留份数，不写死 10 份
+
+%% ============ 7.4 PWA 安装与容器隔离处理 ============
+sequenceDiagram
+    participant U as 用户
+    participant FG as FirstRunGuide
+    participant IG as InstallGuide
+    participant PW as pwa.ts
+    participant ST as StorageUtil
+    participant SW as ServiceWorker
+    participant HS as 主屏容器（独立 localStorage）
+
+    Note over U,HS: —— 启动时探测容器与平台 ——
+    U->>FG: 打开页面
+    FG->>PW: detectLaunchSurface()
+    PW->>PW: navigator.standalone === true ?
+    PW->>PW: matchMedia('(display-mode: standalone)') ?
+    PW->>PW: matchMedia('(display-mode: fullscreen)') ? → ambiguous
+    Note over PW: fullscreen 不可作为已安装信号<br/>（普通标签页调 Fullscreen API 也会匹配）
+    PW-->>FG: 'installed' | 'browser' | 'ambiguous' | 'unknown'
+
+    FG->>PW: detectPlatformKind()
+    PW->>PW: Macintosh + maxTouchPoints>1 → ios（iPad 伪装）
+    PW->>PW: iPhone/iPad/iPod → ios
+    PW->>PW: Android → android
+    PW->>PW: 否则 → desktop
+    Note over PW: 判定失败 → 保守按 desktop（不前置安装引导）<br/>漏报 iOS 有 S6 孤岛提醒兜底；误报 iOS 纯摩擦
+    PW-->>FG: 'ios' | 'android' | 'desktop'
+
+    FG->>PW: probePersisted()
+    PW->>PW: navigator.storage?.persisted?.()
+    PW-->>FG: true | false | null（不支持）
+
+    alt platform === 'ios' 且 surface !== 'installed'
+        FG-->>U: 🔴 完整 Safari 7 天风险 + 前置安装引导
+        Note over FG: 顺序必须是：先装主屏 → 从主屏打开 → 再导入<br/>（iOS 主屏是独立 origin，装完数据不会跟过来）
+    else platform === 'ios' 且 surface === 'installed'
+        FG-->>U: 「已装到主屏，收藏不会被浏览器自动清除」<br/>+ 「数据仍只在这台设备上，不等于上云」
+        FG->>ST: estimateStorageChars() === 极小（本 origin 为空）
+        FG-->>U: S6 孤岛提醒：<br/>「这是独立存储空间，别处的数据不会出现在这里」<br/>+ 引导式迁移三步
+    else platform === 'android'
+        FG-->>U: 常规风险告知（不上云 / 隐私模式）<br/>✅ 不前置安装引导<br/>✅ 不警告「装完是空的」（共享 origin，无丢失风险）
+    else platform === 'desktop'
+        FG-->>U: ✅ 直接进入导入，不前置任何安装步骤<br/>（桌面无 ITP 7 天问题，前置 PWA 是纯摩擦）
+        Note over FG: 仅数据安全面板内非阻断提示<br/>「移动端可装到主屏以避免 7 天清空」
+    end
+
+    Note over U,HS: —— 安装引导（仅 iOS 前置）——
+    U->>IG: 点击「怎么装」
+    IG-->>U: iOS 图文步骤：<br/>1. 点底部「分享」按钮<br/>2. 选「添加到主屏幕」<br/>3. 点右上角「添加」
+    IG-->>U: ⚠ 必须写明：<br/>「装到主屏是一个**独立 origin**（不是空容器）」<br/>「你之前在 Safari 里的数据**不会自动跟过来**」<br/>「请在主屏应用里导入你的书签」
+    Note over IG: 这是 M1 风险的正面解决<br/>iOS 专用文案；Android 不得制造无谓恐慌
+
+    U->>HS: 添加到主屏幕
+    HS->>HS: 创建独立 origin<br/>（F4/F5/F6/F13：仅复制 Cookie，localStorage 不复制）
+    U->>HS: 从主屏图标打开
+    HS->>FG: 启动（surface === 'installed'）
+    FG->>ST: estimateStorageChars() === 极小（独立 origin 为空）
+    FG-->>U: 「这是全新的开始。导入你的书签：」+ 导入主按钮
+
+    Note over U,HS: —— 重复安装：数据孤岛（F13）——
+    U->>HS: 误以为「重装能修复」，再装一次
+    HS->>HS: 第二个独立 origin，各自隔离存储
+    Note over HS: 删掉一个不影响另一个<br/>用户在 A 整理的备注，在 B 里看不到<br/>用户以为「装了新的就自动同步了」→ 实际是两份孤岛
+    HS-->>U: S6 孤岛提醒（若本 origin 为空）
+
+    Note over U,HS: —— 已有 Safari 数据的用户：引导式迁移 ——
+    U->>IG: 「我之前在 Safari 里用过，数据在哪？」
+    IG-->>U: 「你的数据还在 Safari 里（两个 origin 互不影响）。」<br/>「迁移三步：」<br/>「1. 回到 Safari 打开 NavHub」<br/>「2. 设置 → 数据安全 → 立即备份，导出 JSON」<br/>「3. 回到这个主屏应用，导入刚才的 JSON」
+    Note over IG: 零后端下无法跨 origin 读取<br/>导出到文件系统是唯一迁移路径
+
+    Note over PW,SW: —— Service Worker 注册（离线可用）——
+    PW->>SW: navigator.serviceWorker.register('./sw.js', {scope: './'})
+    Note over PW: base: './' → 必须用相对路径<br/>子目录部署时 scope 需验证（风险 R8）
+    SW-->>PW: 注册成功 / 失败（失败不阻塞，仅离线不可用）
+    Note over SW: ⚠ ITP 会连 SW 注册与缓存一起清除<br/>所以离线能力在 Safari 浏览器容器里同样只有 7 天<br/>装到主屏后 SW 注册也豁免
+    Note over PW: ⚠ 不得引用「kill Safari 重启即可恢复数据」<br/>（该解释已被 WebKit by design 定性推翻，F15）
+
+%% ============ 7.5 损坏数据抢救（文案去键名）============
+sequenceDiagram
+    participant U as 用户
+    participant APP as App（启动提示）
+    participant SP as SettingsPage
+    participant DP as DataSafetyPanel
+    participant ST as StorageUtil
+    participant CD as CorruptUtil
+    participant FS as 用户本地文件系统
+
+    Note over APP: —— 启动时检测到损坏 ——
+    APP->>ST: readRaw(CORRUPT_STORAGE_KEY)
+    ST-->>APP: 原始字符串 | null
+    alt 存在
+        APP-->>U: 「检测到一份无法读取的旧数据，已为你保留原始内容。」<br/>+ 按钮「下载原始数据」
+        Note over APP: 文案不得出现 navhub.store.v1.corrupt
+        U->>APP: 点击「下载原始数据」
+        APP->>CD: downloadCorruptData()
+        CD->>ST: readRaw(CORRUPT_STORAGE_KEY)
+        ST-->>CD: 原始字符串
+        CD->>CD: new Blob([raw], {type:'application/octet-stream'})<br/>不解析、不美化、不编码转换
+        CD->>FS: 下载 navhub-corrupt-<timestamp>.txt
+        Note over CD: 字节级等于 localStorage 原值（AC2）
+    else 不存在
+        Note over APP: 不显示任何提示
+    end
+
+    Note over SP,DP: —— 设置页常驻入口（仅在损坏键存在时渲染）——
+    U->>SP: 进入设置页
+    SP->>DP: 渲染 DataSafetyPanel
+    DP->>CD: hasCorruptData()
+    CD->>ST: readRaw(CORRUPT_STORAGE_KEY)
+    ST-->>CD: 原始字符串 | null
+    alt 存在
+        DP-->>U: 「⚠ 检测到一份无法读取的旧数据」+ [下载原始数据]
+    else 不存在
+        DP-->>U: 不渲染该区块（不占视觉空间）
+    end
+
+    Note over DP: —— 写入失败必须给可点击动作 ——
+    DP-->>U: 「保存失败：超出浏览器存储上限」<br/>+ [导出备份] + [清理旧快照]
+    Note over DP: 配额已满时用户正想导出却可能写不进去<br/>所以「导出」必须不依赖写入新数据
