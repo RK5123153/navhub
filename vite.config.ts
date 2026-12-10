@@ -8,9 +8,24 @@ export default defineConfig({
   server: {
     host: '127.0.0.1',
     port: 5173,
+    // 开发期把 /api 转发给本地 Node 后端。
+    // 走代理而不是让前端直连 8787，是为了让浏览器看到的始终是**同源**请求：
+    // 会话 Cookie 才能正常带上，也不需要在后端额外放开 CORS。
+    proxy: {
+      '/api': {
+        target: 'http://127.0.0.1:8787',
+        changeOrigin: false,
+      },
+    },
   },
   preview: {
     host: '127.0.0.1',
     port: 4173,
+    proxy: {
+      '/api': {
+        target: 'http://127.0.0.1:8787',
+        changeOrigin: false,
+      },
+    },
   },
 });

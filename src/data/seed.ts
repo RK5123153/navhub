@@ -4,7 +4,7 @@ import type { Bookmark, BookmarkStore, Category } from '../types';
 /**
  * 预置种子数据。
  * 想换成自己的收藏：直接改这个文件里的 SEED_TREE 即可，
- * 然后在「设置 → 导入 / 导出」里点「恢复预置数据」（或在浏览器里清空 localStorage）。
+ * 然后在「设置 → 导入 / 导出」里导入自己的书签文件（覆盖模式）。
  */
 
 interface SeedBookmark {
@@ -490,6 +490,11 @@ export function createSeedStore(): BookmarkStore {
           lastVisitedAt: 0,
           createdAt: baseTime + bookmarks.length,
           tags: item.tags ?? [],
+          notes: '',
+          inbox: false,
+          deletedAt: null,
+          linkStatus: null,
+          linkCheckedAt: null,
         });
       });
 

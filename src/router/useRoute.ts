@@ -23,7 +23,7 @@ export interface RouteState {
 }
 
 const ROUTES: RouteName[] = ['home', 'explore', 'rank', 'tags', 'settings'];
-const SORTS: SortMode[] = ['visits-desc', 'visits-asc'];
+const SORTS: SortMode[] = ['visits-desc', 'visits-asc', 'order-asc'];
 
 const DEFAULT_ROUTE: RouteState = {
   name: 'home',

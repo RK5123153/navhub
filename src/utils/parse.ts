@@ -254,6 +254,12 @@ export function parseStoreJsonWithStats(
       // v1 数据没有标签：补空数组。绝不给默认值——
       // 凭空给老收藏打标签会污染数据，用户也无法理解为什么多了这些标签。
       tags: sanitizeTags(item.tags, Boolean(options.enforceLimits)),
+      // 阶段 3 起才有的字段：老数据一律补默认值，绝不凭空造内容。
+      notes: asString(item.notes),
+      inbox: item.inbox === true,
+      deletedAt: item.deletedAt === null ? null : asNumber(item.deletedAt, 0) || null,
+      linkStatus: item.linkStatus === null ? null : asNumber(item.linkStatus, 0) || null,
+      linkCheckedAt: item.linkCheckedAt === null ? null : asNumber(item.linkCheckedAt, 0) || null,
     });
   });
 

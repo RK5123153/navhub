@@ -43,6 +43,16 @@ export function backupFileName(now = new Date()): string {
   return `navhub-backup-${now.toISOString().slice(0, 10)}.json`;
 }
 
+/**
+ * 浏览器书签文件名。
+ *
+ * 用 `.html` 而不是 `.htm`：Chrome / Edge / Firefox 导出书签时都用这个后缀，
+ * 浏览器「导入书签」的默认过滤器认它。
+ */
+export function bookmarksFileName(now = new Date()): string {
+  return `navhub-bookmarks-${now.toISOString().slice(0, 10)}.html`;
+}
+
 export interface ParsedBackup {
   /**
    * 无损的 store：直接来自 `parseStoreJson`，**没有**经过扫描 / 物化。

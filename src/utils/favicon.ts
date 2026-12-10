@@ -1,16 +1,9 @@
-import { extractDomain } from './url';
-
-/** favicon 服务的候选列表：按顺序尝试，全部失败后由 Favicon 组件降级为首字母色块。 */
-export function getFaviconSources(rawUrl: string): string[] {
-  const domain = extractDomain(rawUrl);
-  if (!domain) {
-    return [];
-  }
-  return [
-    `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=64`,
-    `https://icon.horse/icon/${encodeURIComponent(domain)}`,
-  ];
-}
+/**
+ * favicon 降级样式。
+ *
+ * 抓取与缓存已经挪到服务端（见 server/favicon.mjs），
+ * 前端只保留「拿不到图标时显示什么」。
+ */
 
 /** 取站点名首字符（兼容 emoji / 中文等多码点字符）。 */
 export function getInitial(name: string): string {

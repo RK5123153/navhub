@@ -8,10 +8,14 @@ interface CategoryManagerProps {
   isOpen: boolean;
   categories: Category[];
   countByCategoryId: Map<string, number>;
-  /** 返回 false 表示未生效（重名 / 空值 / 落盘失败），调用方据此保留输入并提示。 */
-  onAdd: (name: string) => boolean;
-  onRename: (id: string, name: string) => boolean;
-  onDelete: (id: string) => boolean;
+  /**
+   * 返回 false 表示未生效（重名 / 空值 / 落盘失败），调用方据此保留输入并提示。
+   *
+   * 改成异步：写操作要先等后端事务成功，才能算「保存了」。
+   */
+  onAdd: (name: string) => Promise<boolean>;
+  onRename: (id: string, name: string) => Promise<boolean>;
+  onDelete: (id: string) => Promise<boolean>;
   onClose: () => void;
 }
 
@@ -50,7 +54,7 @@ export function CategoryManager({
     }
   }, [isOpen]);
 
-  const handleAdd = () => {
+  const handleAdd = async () => {
     const trimmed = newName.trim();
     if (!trimmed) {
       setAddError('分类名不能为空');
@@ -60,7 +64,7 @@ export function CategoryManager({
       setAddError('已存在同名分类');
       return;
     }
-    if (!onAdd(trimmed)) {
+    if (!(await onAdd(trimmed))) {
       // store 侧校验通过但落盘失败：保留输入，让用户能看到发生了什么。
       setAddError(PERSIST_ERROR_MESSAGE);
       return;
@@ -70,7 +74,7 @@ export function CategoryManager({
   };
 
   /** 提交重命名；失败时保持编辑态并给出原因，不静默退出。 */
-  const commitRename = () => {
+  const commitRename = async () => {
     if (!editingId) {
       return;
     }
@@ -83,7 +87,7 @@ export function CategoryManager({
       setRenameError('已存在同名分类');
       return;
     }
-    if (!onRename(editingId, trimmed)) {
+    if (!(await onRename(editingId, trimmed))) {
       setRenameError(PERSIST_ERROR_MESSAGE);
       return;
     }
@@ -252,8 +256,8 @@ export function CategoryManager({
                       <button
                         type="button"
                         className="inline-flex items-center gap-1 rounded-lg border-2 border-ink bg-cream-fixed px-2 py-1 text-xs font-bold"
-                        onClick={() => {
-                          if (!onDelete(category.id)) {
+                        onClick={async () => {
+                          if (!(await onDelete(category.id))) {
                             setDeleteError(PERSIST_ERROR_MESSAGE);
                             return;
                           }

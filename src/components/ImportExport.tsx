@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
-import { Download, FileText, History, RotateCcw, ShieldAlert, Upload } from 'lucide-react';
-import { CORRUPT_STORAGE_KEY } from '../constants';
+import { Download, FileText, Globe, Upload } from 'lucide-react';
+import { fetchBackupJson, fetchBookmarksHtml } from '../api/endpoints';
 import type {
   BookmarkStore,
   ImportMode,
@@ -11,17 +11,14 @@ import type {
 } from '../types';
 import {
   backupFileName,
+  bookmarksFileName,
   buildRestoreReport,
-  createBackup,
   downloadText,
   parseBackup,
-  serializeBackup,
   type ParsedBackup,
 } from '../utils/backup';
 import { scanBackupJson, scanBookmarksHtml } from '../utils/importScan';
 import { parseStoreJsonWithStats } from '../utils/parse';
-import { readRaw } from '../utils/storage';
-import { isSnapshotSupported } from '../utils/snapshot';
 import { mergeStores } from '../utils/storeMerge';
 import { ImportPreview, ImportResultDialog } from './ImportDialogs';
 import { Modal } from './Modal';
@@ -31,13 +28,8 @@ interface ImportExportProps {
   store: BookmarkStore;
   /** 当前数据是否仍是内置示例（决定导入的默认模式）。 */
   isPristineSeed: boolean;
-  /** 当前主题与单词进度：备份必须覆盖全部数据资产，而不只有 store。 */
-  theme: 'light' | 'dark';
-  words: string[];
-  /** 是否已看过首次引导（属于用户偏好，纳入备份）。 */
-  onboardingSeen: boolean;
-  /** 返回 false 表示落盘失败（多为超出存储上限），此时必须保留弹窗并提示。 */
-  onReplaceStore: (next: BookmarkStore) => boolean;
+  /** 返回 false 表示落盘失败，此时必须保留弹窗并提示。 */
+  onReplaceStore: (next: BookmarkStore) => Promise<boolean>;
   /**
    * 从备份恢复：写回 store，并按备份里的字段恢复主题、单词进度与引导状态。
    *
@@ -49,16 +41,15 @@ interface ImportExportProps {
     theme: 'light' | 'dark' | null,
     words: string[] | null,
     onboardingSeen: boolean | null,
-  ) => boolean;
-  onResetSeed: () => boolean;
-  /** 破坏性操作前存一份撤销点；返回 null 表示没存成（不支持压缩 / 配额不足）。 */
-  onCreateSnapshot: (reason: 'before-import' | 'before-reset') => Promise<SnapshotMeta | null>;
+  ) => Promise<boolean>;
+  /** 破坏性操作前存一份快照；返回 null 表示没存成。 */
+  onCreateSnapshot: (reason: 'before-import') => Promise<SnapshotMeta | null>;
   onNotify: (message: string, tone: ToastItem['tone']) => void;
   onClose: () => void;
 }
 
 /**
- * 导入 / 导出：全量备份、浏览器书签导入、恢复预置数据、损坏数据抢救。
+ * 导入 / 导出：全量备份、浏览器书签导入、损坏数据抢救。
  *
  * 浏览器书签走「扫描 → 预览 → 物化」三步：用户在看清单、选模式、选文件夹之后才写入。
  * 旧实现是「解析成功就问要不要覆盖」，用户看不到会丢掉什么、跳过了什么。
@@ -67,24 +58,22 @@ interface ImportExportProps {
  * 早期实现把它也塞进物化流水线，而那条流水线是为「书签 HTML 里本来就没有
  * 备注 / 标签 / 访问数」设计的，结果恢复后这些字段全被清空、分类层级被拍平、
  * 书签 id 全部重生成——用户导出的「完整备份」恢复出一堆空壳，比没有备份更糟。
+ *
+ * 「恢复预置数据」已移除：它和「恢复历史快照」是两回事，
+ * 放在一起会让人以为恢复快照能把示例数据也带回来。恢复快照在设置页。
  */
 export function ImportExport({
   isOpen,
   store,
   isPristineSeed,
-  theme,
-  words,
-  onboardingSeen,
   onReplaceStore,
   onRestoreBackup,
-  onResetSeed,
   onCreateSnapshot,
   onNotify,
   onClose,
 }: ImportExportProps) {
   const jsonInputRef = useRef<HTMLInputElement>(null);
   const htmlInputRef = useRef<HTMLInputElement>(null);
-  const [isConfirmingReset, setIsConfirmingReset] = useState(false);
   const [scan, setScan] = useState<ScanResult | null>(null);
   /**
    * 备份文件解析出的**无损** store 与附带资产；书签导入时为 null。
@@ -97,7 +86,6 @@ export function ImportExport({
 
   useEffect(() => {
     if (isOpen) {
-      setIsConfirmingReset(false);
       setScan(null);
       setParsedBackup(null);
       setReport(null);
@@ -105,14 +93,32 @@ export function ImportExport({
     }
   }, [isOpen]);
 
-  const handleExport = () => {
-    // 备份覆盖全部用户数据资产。旧实现只导出 store，
-    // 导致主题偏好与单词学习进度不在备份范围内——用户以为备份了，换设备后进度清零。
-    downloadText(
-      serializeBackup(createBackup(store, theme, words, onboardingSeen)),
-      backupFileName(),
-    );
-    onNotify('已导出完整备份（含主题与单词进度）', 'success');
+  const handleExport = async () => {
+    try {
+      // 备份由服务端生成：它手里有全部数据资产（包括主题与单词进度），
+      // 前端那份只是内存镜像，不能当成完整备份。
+      const text = await fetchBackupJson();
+      downloadText(text, backupFileName());
+      onNotify('已导出完整备份（含主题与单词进度）', 'success');
+    } catch (error) {
+      onNotify(error instanceof Error ? error.message : '导出备份失败', 'error');
+    }
+  };
+
+  /**
+   * 导出为浏览器书签 HTML。
+   *
+   * 分类会变成浏览器里的文件夹，收藏带描述与标签。
+   * 这是「把这份收藏复制到自己的浏览器」的路子——只读，游客也能导。
+   */
+  const handleExportBookmarks = async () => {
+    try {
+      const html = await fetchBookmarksHtml();
+      downloadText(html, bookmarksFileName(), 'text/html');
+      onNotify('已导出浏览器书签，可直接导入 Chrome / Edge / Firefox / Safari', 'success');
+    } catch (error) {
+      onNotify(error instanceof Error ? error.message : '导出浏览器书签失败', 'error');
+    }
   };
 
   const handleFile = async (file: File, kind: 'json' | 'html') => {
@@ -154,11 +160,11 @@ export function ImportExport({
     mode: ImportMode;
   }) => {
     setIsBusy(true);
-    // 覆盖模式会丢掉现有数据，导入前必须存撤销点。
+    // 覆盖模式会丢掉现有数据，导入前必须存快照。
     // 存不成也不阻塞导入（快照是加分项不是前置条件），但要如实告知。
     const snapshot = await onCreateSnapshot('before-import');
     if (!snapshot) {
-      onNotify('没能保存撤销点（存储空间不足或浏览器不支持），本次导入无法回滚。', 'info');
+      onNotify('没能保存快照（存储空间不足或浏览器不支持），本次导入无法回滚。', 'info');
     }
 
     let saved: boolean;
@@ -187,14 +193,14 @@ export function ImportExport({
             : finalStore.categories.length - store.categories.length,
         duplicateExisting: result.mode === 'replace' ? 0 : incoming.bookmarks.length - added,
       });
-      saved = onRestoreBackup(
+      saved = await onRestoreBackup(
         finalStore,
         parsedBackup.theme,
         parsedBackup.words,
         parsedBackup.onboardingSeen,
       );
     } else {
-      saved = onReplaceStore(result.store);
+      saved = await onReplaceStore(result.store);
       finalReport = result.report;
     }
 
@@ -219,49 +225,43 @@ export function ImportExport({
       }
     };
 
-  const handleReset = async () => {
-    await onCreateSnapshot('before-reset');
-    if (!onResetSeed()) {
-      return;
-    }
-    setIsConfirmingReset(false);
-    onNotify('已恢复预置数据', 'success');
-    onClose();
-  };
-
-  const hasCorruptBackup = readRaw(CORRUPT_STORAGE_KEY) !== null;
-  const handleDownloadCorrupt = () => {
-    const raw = readRaw(CORRUPT_STORAGE_KEY);
-    if (!raw) {
-      onNotify('没有找到损坏数据的备份。', 'info');
-      return;
-    }
-    downloadText(raw, `navhub-corrupt-${new Date().toISOString().slice(0, 10)}.json`);
-    onNotify('已下载损坏的原始数据，可交给开发者协助恢复。', 'success');
-  };
-
   return (
     <>
       <Modal isOpen={isOpen} title="导入 / 导出" onClose={onClose} maxWidthClass="max-w-xl">
         <div className="flex flex-col gap-5">
           <section className="rounded-lg border-2 border-ink bg-page p-4 shadow-stamp-sm">
-            <h3 className="text-sm font-extrabold">导出备份</h3>
+            <h3 className="text-sm font-extrabold">导出</h3>
             <p className="mt-1 text-sm text-ink-secondary">
-              把当前 {store.bookmarks.length} 个收藏、{store.categories.length} 个分类，
-              连同主题偏好与单词进度一起保存为 JSON 文件。
+              把当前 {store.bookmarks.length} 个收藏、{store.categories.length} 个分类导出来。
+              两种格式各有用途，都不需要管理员身份。
             </p>
             <p className="mt-2 rounded-lg border-2 border-ink bg-butter p-2.5 text-xs font-bold text-ink-fixed">
-              导出到文件是唯一能跨「清缓存、换设备、Safari 7 天清理」存活的方式。
+              导出到文件是唯一能跨「服务没开、磁盘坏了、换设备」存活的方式。
               建议每隔一段时间点一次。
             </p>
-            <button
-              type="button"
-              className="stamp-btn stamp-btn-primary mt-3"
-              onClick={handleExport}
-            >
-              <Download className="h-4 w-4" />
-              导出完整备份
-            </button>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
+                className="stamp-btn stamp-btn-primary"
+                onClick={handleExport}
+              >
+                <Download className="h-4 w-4" />
+                完整备份（JSON）
+              </button>
+              <button
+                type="button"
+                className="stamp-btn stamp-btn-butter"
+                onClick={handleExportBookmarks}
+              >
+                <Globe className="h-4 w-4" />
+                浏览器书签（HTML）
+              </button>
+            </div>
+            <p className="mt-2 text-xs text-ink-tertiary">
+              浏览器书签格式把分类变成文件夹、收藏带上描述与标签，
+              可直接导入 Chrome / Edge / Firefox / Safari；
+              备注、访问次数这类 NavHub 专有信息只在完整备份里。
+            </p>
           </section>
 
           <section className="rounded-lg border-2 border-ink bg-page p-4 shadow-stamp-sm">
@@ -304,71 +304,16 @@ export function ImportExport({
               className="hidden"
               onChange={onFileChange('html')}
             />
-            <p className="mt-2 font-mono text-xs text-ink-tertiary">
-              书签 HTML：Chrome「书签管理器 → 导出书签」得到的 bookmarks.html。
-            </p>
+            <div className="mt-2 text-xs text-ink-tertiary">
+              <p className="font-mono">书签 HTML 文件从浏览器里导出：</p>
+              <ul className="mt-1 flex flex-col gap-0.5 font-mono">
+                <li>Chrome / Edge：书签管理器（Ctrl+Shift+O）→ 右上角 ⋮ → 导出书签</li>
+                <li>Firefox：书签 → 管理书签 → 导入和备份 → 导出书签为 HTML</li>
+                <li>Safari：文件 → 导出 → 书签</li>
+              </ul>
+            </div>
           </section>
 
-          {hasCorruptBackup && (
-            <section className="rounded-lg border-2 border-ink bg-coral p-4 shadow-stamp-sm">
-              <h3 className="flex items-center gap-1.5 text-sm font-extrabold text-ink-fixed">
-                <ShieldAlert className="h-4 w-4" />
-                有损坏的数据待抢救
-              </h3>
-              <p className="mt-1 text-sm text-ink-fixed">
-                上次启动时发现本地数据损坏，原始内容已保留。
-                下载后可以交给开发者协助恢复——不要清空浏览器存储，否则它会一起消失。
-              </p>
-              <button
-                type="button"
-                className="stamp-btn stamp-btn-primary mt-3"
-                onClick={handleDownloadCorrupt}
-              >
-                <Download className="h-4 w-4" />
-                下载损坏的原始数据
-              </button>
-            </section>
-          )}
-
-          <section className="rounded-lg border-2 border-ink bg-page p-4 shadow-stamp-sm">
-            <h3 className="text-sm font-extrabold">恢复预置数据</h3>
-            <p className="mt-1 text-sm text-ink-secondary">
-              丢弃当前全部修改，回到内置的示例收藏。操作前会自动存一份撤销点。
-            </p>
-            {isConfirmingReset ? (
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                <span className="text-xs font-bold text-ink">确定要覆盖当前数据吗？</span>
-                <button type="button" className="stamp-btn stamp-btn-primary" onClick={handleReset}>
-                  确认恢复
-                </button>
-                <button
-                  type="button"
-                  className="stamp-btn stamp-btn-ghost"
-                  onClick={() => setIsConfirmingReset(false)}
-                >
-                  取消
-                </button>
-              </div>
-            ) : (
-              <button
-                type="button"
-                className="stamp-btn stamp-btn-ghost mt-3"
-                onClick={() => setIsConfirmingReset(true)}
-              >
-                <RotateCcw className="h-4 w-4" />
-                恢复预置数据
-              </button>
-            )}
-          </section>
-
-          {!isSnapshotSupported() && (
-            <p className="flex items-start gap-2 text-xs text-ink-secondary">
-              <History className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span>
-                当前浏览器不支持撤销点功能（需要较新的浏览器）。请更频繁地导出备份。
-              </span>
-            </p>
-          )}
         </div>
       </Modal>
 

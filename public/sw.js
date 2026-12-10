@@ -118,6 +118,16 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // 接口响应**绝不**进缓存。
+  //
+  // 改造后 /api/* 返回的是用户数据（收藏、分类、快照列表）。缓存它会造成两个问题：
+  // ① 用户看到的收藏是过期的，却没有任何提示；
+  // ② 登出之后设备上仍留着上一个会话的数据。
+  // 离线时的只读副本由 IndexedDB 单独管理，不走 SW 缓存。
+  if (url.pathname.startsWith('/api/')) {
+    return;
+  }
+
   event.respondWith(
     fetch(request)
       .then((response) => {

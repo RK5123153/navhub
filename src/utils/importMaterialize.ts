@@ -1,5 +1,4 @@
 import {
-  MAX_BOOKMARKS_HARD,
   MAX_CATEGORY_DEPTH,
   STORE_VERSION,
   UNCATEGORIZED_ID,
@@ -194,6 +193,9 @@ export function materializeImport(
     }
 
     // 超出条数上限。跳过而不是截断——截断会让用户拿到半截数据却不知道少了什么。
+    //
+    // 改造后没有「硬上限」了：数据存在数据库里，不再受浏览器配额约束。
+    // limit 只在用户主动选择「只导入前 N 条」时才非空。
     if (limit !== null && bookmarks.length >= limit) {
       skipped['over-limit'] += 1;
       if (link.folderId) {
@@ -202,12 +204,6 @@ export function materializeImport(
           skippedFolders.add(folder.path.join(' / '));
         }
       }
-      continue;
-    }
-
-    // 硬上限保护：即使 limit 传了很大的值，也不能突破 MAX_BOOKMARKS_HARD。
-    if (bookmarks.length >= MAX_BOOKMARKS_HARD) {
-      skipped['over-limit'] += 1;
       continue;
     }
 
@@ -236,6 +232,11 @@ export function materializeImport(
       lastVisitedAt: 0,
       createdAt: createdAtBase + bookmarks.length,
       tags: [],
+      notes: '',
+      inbox: false,
+      deletedAt: null,
+      linkStatus: null,
+      linkCheckedAt: null,
     });
     existingUrls.add(link.url);
   }

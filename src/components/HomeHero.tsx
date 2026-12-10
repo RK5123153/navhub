@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { RefObject } from 'react';
 import { Search, Sparkles, X } from 'lucide-react';
-import { SEARCH_SHORTCUT_HINT } from '../constants';
+import { GITHUB_REPO_URL, SEARCH_SHORTCUT_HINT } from '../constants';
 import { DAILY_QUOTES } from '../data/quotes';
 import { pickDaily } from '../utils/daily';
 
@@ -45,11 +45,20 @@ export function HomeHero({
   return (
     <section className="border-b-4 border-ink bg-butter text-ink-fixed dark:bg-surface dark:text-ink">
       <div className="mx-auto max-w-4xl px-4 py-12 text-center md:px-8 md:py-16">
-        {/* 状态徽章 */}
-        <p className="mx-auto inline-flex items-center gap-2 rounded-full border-2 border-ink bg-page px-3 py-1 text-xs font-bold text-ink shadow-stamp-sm">
+        {/*
+          状态徽章：点它能直接去 GitHub 拿同款应用。
+          徽章做成链接而不是纯文字，是因为「可以自己下载一份部署」是这句介绍
+          真正想让人做的事——写一句介绍不如给一个入口。
+        */}
+        <a
+          href={GITHUB_REPO_URL}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="mx-auto inline-flex items-center gap-2 rounded-full border-2 border-ink bg-page px-3 py-1 text-xs font-bold text-ink shadow-stamp-sm transition-[transform,box-shadow] duration-150 hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-stamp"
+        >
           <span className="h-2 w-2 rounded-full bg-coral" />
-          数据保存在浏览器本地
-        </p>
+          GitHub 上可下载同款 · 数据保存在你部署的服务器上
+        </a>
 
         <h1 className="mt-5 text-4xl font-extrabold leading-tight tracking-tight md:text-6xl">
           拾页{' '}

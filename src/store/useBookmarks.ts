@@ -1,20 +1,40 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  CORRUPT_STORAGE_KEY,
-  MAX_BOOKMARKS,
-  MAX_TAGS_PER_BOOKMARK,
   PERSIST_ERROR_MESSAGE,
-  STORE_STORAGE_KEY,
+  STORE_VERSION,
   UNCATEGORIZED_ID,
-  VISIT_FLUSH_DEBOUNCE_MS,
 } from '../constants';
+import * as api from '../api/endpoints';
+import { AdminRequiredError, ApiError, OfflineError } from '../api/client';
+import { readBootstrapCache, writeBootstrapCache } from '../api/cache';
+import { useOffline } from '../api/offline';
 import { createSeedStore } from '../data/seed';
-import type { Bookmark, BookmarkInput, BookmarkStore, Category } from '../types';
-import { createId } from '../utils/id';
-import { parseStoreJson } from '../utils/parse';
-import { getGroupKey, reindexBookmarks } from '../utils/sort';
-import { writeRaw } from '../utils/storage';
-import { normalizeUrl } from '../utils/url';
+import type { BookmarkInput, BookmarkStore, Category } from '../types';
+import {
+  readLegacyOnboardingSeen,
+  readLegacyStore,
+  readLegacyTheme,
+  readLegacyWords,
+} from '../utils/legacyStore';
+import { reindexBookmarks } from '../utils/sort';
+
+/**
+ * 收藏与分类的全部状态 + 持久化。
+ *
+ * ## 写操作语义：从「同步写 localStorage」变成「await 后端事务」
+ *
+ * 改造前：先同步写盘成功，再更新内存；失败返回 false，内存不变。
+ * 改造后：先 `await` 后端事务成功，再更新内存；失败返回 false，内存不变。
+ *
+ * 「先落盘后更新内存」这条语义**必须保留**。它保证界面上的状态永远
+ * 与磁盘（现在是数据库）一致，不会出现「提示成功但刷新后数据消失」。
+ *
+ * ## 为什么本地仍然留一份全量数据
+ *
+ * 后端有全量拉取接口，但渲染时按访问次数排序、跨分类筛选这些都在前端做，
+ * 保留一份内存副本可以让这些计算不依赖网络往返。服务端是唯一的真相源，
+ * 这份副本只是它的镜像——每次写操作都以服务端的返回为准。
+ */
 
 /** 启动阶段需要告知用户的事件（数据损坏回退 / 存储不可用）。 */
 export interface BootNotice {
@@ -24,15 +44,8 @@ export interface BootNotice {
   seq: number;
 }
 
-interface BootResult {
-  store: BookmarkStore;
-  notice: BootNotice | null;
-}
-
-/** 写入 localStorage；失败（配额超限 / 隐私模式）返回 false，由调用方决定如何提示。 */
-function writeStore(next: BookmarkStore): boolean {
-  return writeRaw(STORE_STORAGE_KEY, JSON.stringify(next));
-}
+/** 加载状态：UI 据此决定显示「正在读库」还是正常界面。 */
+export type LoadStatus = 'idle' | 'loading' | 'ready' | 'error';
 
 let bootSeq = 0;
 
@@ -41,106 +54,48 @@ function makeNotice(message: string, tone: BootNotice['tone']): BootNotice {
   return { message, tone, seq: bootSeq };
 }
 
-/**
- * 读出原始串里的 version 字段，用于判断是否需要把补齐结果写回磁盘。
- * 解析失败一律当作「需要写回」：parseStoreJson 能成功说明结构可用，
- * 此时写回是安全的；解析失败会走外层 catch，不会走到这里。
- */
-function readStoredVersion(raw: string): number {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed === 'object' && parsed !== null && 'version' in parsed) {
-      const version = (parsed as { version: unknown }).version;
-      return typeof version === 'number' ? version : 0;
-    }
-    return 0;
-  } catch {
-    return 0;
+/** 空的初始 store：数据到达前用它渲染骨架。 */
+const EMPTY_STORE: BookmarkStore = { version: STORE_VERSION, categories: [], bookmarks: [] };
+
+/** 把后端返回的错误翻译成用户看得懂的提示。 */
+function describeError(error: unknown): string {
+  if (error instanceof OfflineError) {
+    return '连不上后端服务，当前处于离线只读状态，修改没有保存。';
   }
+  if (error instanceof ApiError) {
+    return error.message;
+  }
+  if (error instanceof Error) {
+    return error.message;
+  }
+  return PERSIST_ERROR_MESSAGE;
 }
 
 /**
- * 读取初始数据。
- * - 无数据：写入种子数据，开箱即有内容
- * - 有数据但已损坏：先把原始字符串备份到 CORRUPT_STORAGE_KEY 再回退种子，绝不静默覆盖
- * - 存储不可用：仍返回种子数据，但明确告知用户修改不会被保存
- */
-function computeInitialStore(): BootResult {
-  let raw: string | null = null;
-  try {
-    raw = window.localStorage.getItem(STORE_STORAGE_KEY);
-  } catch {
-    return {
-      store: createSeedStore(),
-      notice: makeNotice('浏览器禁用了本地存储，本次修改不会被保存。', 'error'),
-    };
-  }
-
-  if (raw === null) {
-    const seed = createSeedStore();
-    if (writeStore(seed)) {
-      return { store: seed, notice: null };
-    }
-    return {
-      store: seed,
-      notice: makeNotice('写入本地存储失败（可能已超出容量），本次修改不会被保存。', 'error'),
-    };
-  }
-
-  try {
-    // 本地数据不做上限校验：用户既有的大数据不应在下次打开时被误判为非法。
-    const store = parseStoreJson(raw);
-    // 版本落后说明磁盘上仍是旧结构：parseStoreJson 已在内存里补齐新字段，
-    // 但不写回的话，用户导出备份或下次读盘时新字段仍是缺失的。
-    // 写回失败（配额满）也不影响本次使用，内存数据已经是对的。
-    if (store.version > readStoredVersion(raw)) {
-      writeStore(store);
-    }
-    return { store, notice: null };
-  } catch {
-    try {
-      window.localStorage.setItem(CORRUPT_STORAGE_KEY, raw);
-    } catch {
-      // 备份失败（多为配额已满）：此时不覆盖主键，避免连原始数据都丢掉。
-      return {
-        store: parseStoreJson('{"version":1,"categories":[],"bookmarks":[]}'),
-        notice: makeNotice(
-          '本地数据已损坏且无法备份（浏览器存储已满），本次以空数据启动。请先清理浏览器存储，以免后续操作覆盖原始数据。',
-          'error',
-        ),
-      };
-    }
-    const seed = createSeedStore();
-    writeStore(seed);
-    return {
-      store: seed,
-      notice: makeNotice(
-        '本地数据已损坏，已回退到示例数据。原始数据已保留，可在「设置 → 数据安全」里下载抢救。',
-        'error',
-      ),
-    };
-  }
-}
-
-let bootCache: BootResult | null = null;
-
-/**
- * 启动读盘入口：每个页面生命周期只真正执行一次。
+ * 一次性迁移：把 localStorage 里的老数据搬进数据库。
  *
- * 必须缓存：React StrictMode 会把 lazy initializer 调用两次，而第一次调用已经
- * 把种子数据写回了 localStorage。若不缓存，第二次调用读到的就是种子数据，
- * "本地数据已损坏"的提示会被静默吞掉，用户永远不知道发生了什么。
+ * 只在库里还是空的时才做，且**不删** localStorage 的原数据——
+ * 它是唯一的回滚兜底。
  */
-function readInitialStore(): BootResult {
-  if (!bootCache) {
-    bootCache = computeInitialStore();
-  }
-  return bootCache;
+async function runMigration(): Promise<void> {
+  const legacy = readLegacyStore();
+  const store = legacy ?? createSeedStore();
+  await api.migrate({
+    store: {
+      version: STORE_VERSION,
+      categories: store.categories,
+      bookmarks: store.bookmarks,
+    },
+    theme: readLegacyTheme(),
+    words: readLegacyWords(),
+    onboardingSeen: readLegacyOnboardingSeen(),
+  });
 }
 
 function sortCategories(categories: Category[]): Category[] {
   return [...categories].sort((a, b) => a.order - b.order);
 }
+
 /** 分类名比较统一大小写不敏感，避免「AI 工具」与「ai 工具」并存。 */
 function isSameName(a: string, b: string): boolean {
   return a.trim().toLowerCase() === b.trim().toLowerCase();
@@ -148,8 +103,8 @@ function isSameName(a: string, b: string): boolean {
 
 /**
  * 表单提交的标签做最终清洗：去空白、去重（大小写不敏感）、限制数量。
- * 与 parse.ts 的 sanitizeTags 逻辑一致，但这里作用于已通过 UI 校验的输入，
- * 只做兜底，不做长度截断（截断会静默丢弃用户输入）。
+ * 与服务端 normalizeTagList 口径一致，但这里先做一遍，
+ * 避免把明显无效的标签发到网络上。
  */
 function normalizeTags(tags: string[]): string[] {
   const seen = new Set<string>();
@@ -165,110 +120,178 @@ function normalizeTags(tags: string[]): string[] {
     }
     seen.add(key);
     result.push(tag);
-    if (result.length >= MAX_TAGS_PER_BOOKMARK) {
-      break;
-    }
   }
   return result;
 }
 
-/**
- * 收藏与分类的全部状态 + 持久化。
- *
- * 所有写操作都走 commit：先同步写 localStorage，成功才更新内存状态。
- * 这样"所见即所存"，不会出现提示成功但刷新后数据消失的情况；
- * 写失败时返回 false，由调用方决定提示与是否关闭弹窗。
- */
-export function useBookmarks() {
-  const [boot] = useState(readInitialStore);
-  const [store, setStore] = useState<BookmarkStore>(boot.store);
-  const [persistError, setPersistError] = useState<BootNotice | null>(boot.notice);
-  const storeRef = useRef<BookmarkStore>(boot.store);
+/** useBookmarks 的可选参数。 */
+export interface UseBookmarksOptions {
+  /**
+   * 是否允许读库。
+   *
+   * 登录之前不能读：那时后端会一律返回 401，白跑一次还会把界面卡在错误态。
+   * 登录成功后把它打开，hook 才会去拉数据。
+   */
+  enabled?: boolean;
+  /**
+   * 读库成功后的回调，拿到完整载荷。
+   *
+   * 主题与单词进度住在同一份载荷的 settings 里，App 用它把那两个 store
+   * 同步成服务端的样子——它们不在本 hook 的职责范围内。
+   */
+  onLoaded?: (payload: api.BootstrapPayload) => void;
+  /**
+   * 需要管理员身份时调用。
+   *
+   * 两种触发：
+   * 1. 写操作被服务端以 `admin-required` 拒了（会话过期、或者本来就是游客）；
+   * 2. 读操作返回了 401（正常情况下读是公开的，不该发生）。
+   *
+   * 前端会弹管理员登录框，而不是把「你不是管理员」当成技术错误甩给用户。
+   */
+  onNeedAdmin?: () => void;
+}
+
+export function useBookmarks(options: UseBookmarksOptions = {}) {
+  const { enabled = true, onLoaded, onNeedAdmin } = options;
+  const [store, setStore] = useState<BookmarkStore>(EMPTY_STORE);
+  const [status, setStatus] = useState<LoadStatus>('idle');
+  const [persistError, setPersistError] = useState<BootNotice | null>(null);
+  const storeRef = useRef<BookmarkStore>(EMPTY_STORE);
+  const offline = useOffline();
 
   /**
-   * 访问计数的待落盘增量。
-   *
-   * 每次点击都全量序列化写盘在 5000 条库下要 15-35ms（JSON.stringify 约 4ms +
-   * setItem 1MB 写入约 10-30ms），低端机更糟。访问计数是「丢了也无所谓」的数据，
-   * 因此只在内存里累加，延迟合并落盘。
+   * 回调存进 ref：它们每次渲染都是新函数，若直接进 useCallback 的依赖，
+   * reload 会跟着变，而 reload 又在 effect 的依赖里 —— 结果是无限重读。
    */
-  const pendingVisitsRef = useRef<Map<string, number>>(new Map());
-  const flushTimerRef = useRef<number | null>(null);
+  const onLoadedRef = useRef(onLoaded);
+  const onNeedAdminRef = useRef(onNeedAdmin);
+  useEffect(() => {
+    onLoadedRef.current = onLoaded;
+    onNeedAdminRef.current = onNeedAdmin;
+  }, [onLoaded, onNeedAdmin]);
 
-  const commit = useCallback((next: BookmarkStore): boolean => {
-    if (!writeStore(next)) {
-      setPersistError(makeNotice(PERSIST_ERROR_MESSAGE, 'error'));
-      return false;
-    }
+  /** 更新内存状态。服务端已经是真相源，这里只负责让界面跟上。 */
+  const commit = useCallback((next: BookmarkStore) => {
     storeRef.current = next;
     setStore(next);
-    return true;
+  }, []);
+
+  /** 统一的失败处理：记一条待提示的事件。 */
+  const fail = useCallback((error: unknown) => {
+    // 「需要管理员」不是错误，是身份问题：弹登录框就行，不必再弹一条错误提示。
+    if (error instanceof AdminRequiredError) {
+      onNeedAdminRef.current?.();
+      return false;
+    }
+    setPersistError(makeNotice(describeError(error), 'error'));
+    return false;
   }, []);
 
   /**
-   * 把累积的访问计数落盘。
+   * 读库。
    *
-   * 失败时静默丢弃：访问统计丢了不影响任何功能，为此弹错误会打扰用户。
-   * 但**必须**丢弃 pending，否则内存里会一直攒着已经丢失的增量，
-   * 下次 flush 时把旧数据写进去。
+   * 顺序：先试后端；后端不可达时退到 IndexedDB 里的只读缓存。
+   * 缓存也拿不到才真的失败——那时用户看到的是明确的错误，而不是空白页。
    */
-  const flushVisits = useCallback(() => {
-    if (flushTimerRef.current !== null) {
-      window.clearTimeout(flushTimerRef.current);
-      flushTimerRef.current = null;
-    }
-    const pending = pendingVisitsRef.current;
-    if (pending.size === 0) {
-      return;
-    }
-    pendingVisitsRef.current = new Map();
-    const now = Date.now();
-    const next: BookmarkStore = {
-      ...storeRef.current,
-      bookmarks: storeRef.current.bookmarks.map((bookmark) => {
-        const delta = pending.get(bookmark.id);
-        if (delta === undefined) {
-          return bookmark;
+  const reload = useCallback(async (): Promise<boolean> => {
+    setStatus('loading');
+    try {
+      let payload = await api.fetchBootstrap();
+      if (payload.meta.empty) {
+        // 库里还没有内容：把 localStorage 里的老数据（或示例数据）一次性搬进去。
+        // 这一步是**写**操作，游客做不了——但它失败不能让整个读取失败：
+        // 否则游客看到的会是「读不到收藏库」，而事实只是库还空着。
+        try {
+          await runMigration();
+          payload = await api.fetchBootstrap();
+        } catch (error) {
+          if (!(error instanceof AdminRequiredError)) {
+            throw error;
+          }
+          // 游客：库还是空的，如实显示空库。管理员登录后会再拉一次。
         }
-        return { ...bookmark, visits: bookmark.visits + delta, lastVisitedAt: now };
-      }),
-    };
-    if (writeStore(next)) {
-      storeRef.current = next;
-      setStore(next);
+      }
+      commit({
+        version: STORE_VERSION,
+        categories: payload.categories,
+        bookmarks: payload.bookmarks,
+      });
+      setStatus('ready');
+      // 只读缓存：断网时还有东西可看。
+      void writeBootstrapCache(payload);
+      onLoadedRef.current?.(payload);
+      return true;
+    } catch (error) {
+      if (error instanceof OfflineError) {
+        const cached = await readBootstrapCache<api.BootstrapPayload>();
+        if (cached) {
+          commit({
+            version: STORE_VERSION,
+            categories: cached.categories,
+            bookmarks: cached.bookmarks,
+          });
+          setStatus('ready');
+          onLoadedRef.current?.(cached);
+          return true;
+        }
+      }
+      setStatus('error');
+      if (error instanceof ApiError && error.status === 401) {
+        onNeedAdminRef.current?.();
+        return false;
+      }
+      setPersistError(makeNotice(describeError(error), 'error'));
+      return false;
     }
-  }, []);
+  }, [commit]);
 
-  /** 安排一次延迟落盘。重复调用只保留最后一个定时器。 */
-  const scheduleFlush = useCallback(() => {
-    if (flushTimerRef.current !== null) {
+  // 登录就绪后读库。
+  useEffect(() => {
+    if (enabled) {
+      void reload();
+    }
+  }, [enabled, reload]);
+
+  /**
+   * 离线时定期探活：后端恢复后自动刷新数据并撤下横幅。
+   *
+   * 只靠浏览器的 `online` 事件不够——它只在网卡从断到通时触发，
+   * 而「服务进程刚启动」这种最常见的情况根本不会触发它。
+   * 所以再加一个定时探活：探活成功即说明服务回来了。
+   */
+  useEffect(() => {
+    if (!offline) {
       return;
     }
-    flushTimerRef.current = window.setTimeout(() => {
-      flushTimerRef.current = null;
-      flushVisits();
-    }, VISIT_FLUSH_DEBOUNCE_MS);
-  }, [flushVisits]);
-
-  // 页面隐藏 / 关闭前必须把计数落盘，否则用户刚点的几个书签刷新后就丢了。
-  useEffect(() => {
-    const handleVisibility = () => {
-      if (document.visibilityState === 'hidden') {
-        flushVisits();
-      }
+    const probe = () => {
+      void api
+        .fetchSession()
+        .then(() => reload())
+        .catch(() => undefined);
     };
-    const handlePageHide = () => flushVisits();
-    document.addEventListener('visibilitychange', handleVisibility);
-    window.addEventListener('pagehide', handlePageHide);
+    const timer = window.setInterval(probe, 10000);
+    window.addEventListener('online', probe);
     return () => {
-      document.removeEventListener('visibilitychange', handleVisibility);
-      window.removeEventListener('pagehide', handlePageHide);
-      flushVisits();
+      window.clearInterval(timer);
+      window.removeEventListener('online', probe);
     };
-  }, [flushVisits]);
+  }, [offline, reload]);
 
   const categories = useMemo(() => sortCategories(store.categories), [store.categories]);
   const bookmarks = store.bookmarks;
+
+  /**
+   * 不在收集箱里的收藏。
+   *
+   * 收集箱是「还没决定放哪个分类」的暂存区：这些条目**不出现在正常列表**里，
+   * 所以所有计数（分类收藏数、标签数、访问总数）都必须基于它，
+   * 否则侧栏写着 12 个、点进去只有 9 个。
+   */
+  const normalBookmarks = useMemo(() => bookmarks.filter((item) => !item.inbox), [bookmarks]);
+
+  /** 收集箱里的收藏。 */
+  const inboxBookmarks = useMemo(() => bookmarks.filter((item) => item.inbox), [bookmarks]);
 
   const categoryNameById = useMemo(() => {
     const map = new Map<string, string>();
@@ -304,10 +327,10 @@ export function useBookmarks() {
    */
   const countByCategoryId = useMemo(() => {
     const direct = new Map<string, number>();
-    for (const bookmark of bookmarks) {
+    for (const bookmark of normalBookmarks) {
       direct.set(bookmark.categoryId, (direct.get(bookmark.categoryId) ?? 0) + 1);
     }
-    const total = new Map<string, number>(direct);
+    const total = new Map(direct);
     for (const category of categories) {
       if (category.parentId === null) {
         continue;
@@ -318,26 +341,23 @@ export function useBookmarks() {
       }
     }
     return total;
-  }, [bookmarks, categories]);
+  }, [normalBookmarks, categories]);
 
   const favoriteCount = useMemo(
-    () => bookmarks.filter((bookmark) => bookmark.favorite).length,
-    [bookmarks],
+    () => normalBookmarks.filter((bookmark) => bookmark.favorite).length,
+    [normalBookmarks],
   );
 
-  /**
-   * 标签 → 收藏数。用于标签页。
-   * 同一个收藏的重复标签已在 normalizeTags 里去重，这里直接计数即可。
-   */
+  /** 标签 → 收藏数。用于标签页。 */
   const countByTag = useMemo(() => {
     const map = new Map<string, number>();
-    for (const bookmark of bookmarks) {
+    for (const bookmark of normalBookmarks) {
       for (const tag of bookmark.tags) {
         map.set(tag, (map.get(tag) ?? 0) + 1);
       }
     }
     return map;
-  }, [bookmarks]);
+  }, [normalBookmarks]);
 
   /** 全部标签，按收藏数降序、同数按名称排序，保证渲染顺序稳定。 */
   const tags = useMemo(
@@ -350,287 +370,336 @@ export function useBookmarks() {
 
   /** 累计访问次数：首页统计区展示。 */
   const totalVisits = useMemo(
-    () => bookmarks.reduce((sum, bookmark) => sum + bookmark.visits, 0),
-    [bookmarks],
+    () => normalBookmarks.reduce((sum, bookmark) => sum + bookmark.visits, 0),
+    [normalBookmarks],
   );
 
-  /** 每条收藏在其分组内是否还能上移 / 下移。 */
-  const moveBounds = useMemo(() => {
-    const groups = new Map<string, Bookmark[]>();
-    bookmarks.forEach((bookmark) => {
-      const key = getGroupKey(bookmark);
-      const group = groups.get(key) ?? [];
-      group.push(bookmark);
-      groups.set(key, group);
-    });
+  /* ───────────────────────── 收藏 ───────────────────────── */
 
-    const bounds = new Map<string, { canMoveUp: boolean; canMoveDown: boolean }>();
-    for (const group of groups.values()) {
-      const sorted = [...group].sort((a, b) => a.order - b.order || a.createdAt - b.createdAt);
-      sorted.forEach((bookmark, index) => {
-        bounds.set(bookmark.id, {
-          canMoveUp: index > 0,
-          canMoveDown: index < sorted.length - 1,
+  /** 新增收藏。服务端负责 id、时间戳与顺序。 */
+  const addBookmark = useCallback(
+    async (input: BookmarkInput): Promise<boolean> => {
+      try {
+        const bookmark = await api.createBookmark({
+          ...input,
+          name: input.name.trim(),
+          url: input.url.trim(),
+          description: input.description.trim(),
+          tags: normalizeTags(input.tags),
         });
-      });
-    }
-    return bounds;
-  }, [bookmarks]);
+        const prev = storeRef.current;
+        commit({ ...prev, bookmarks: reindexBookmarks([...prev.bookmarks, bookmark]) });
+        return true;
+      } catch (error) {
+        return fail(error);
+      }
+    },
+    [commit, fail],
+  );
+
+  /** 编辑收藏。 */
+  const updateBookmark = useCallback(
+    async (id: string, input: BookmarkInput): Promise<boolean> => {
+      try {
+        const bookmark = await api.updateBookmark(id, {
+          ...input,
+          name: input.name.trim(),
+          url: input.url.trim(),
+          description: input.description.trim(),
+          tags: normalizeTags(input.tags),
+        });
+        const prev = storeRef.current;
+        commit({
+          ...prev,
+          bookmarks: reindexBookmarks(
+            prev.bookmarks.map((item) => (item.id === id ? bookmark : item)),
+          ),
+        });
+        return true;
+      } catch (error) {
+        return fail(error);
+      }
+    },
+    [commit, fail],
+  );
+
+  /** 删除收藏：软删除进回收站（阶段 2 起可还原）。 */
+  const deleteBookmark = useCallback(
+    async (id: string): Promise<boolean> => {
+      try {
+        await api.deleteBookmark(id);
+        const prev = storeRef.current;
+        commit({ ...prev, bookmarks: prev.bookmarks.filter((item) => item.id !== id) });
+        return true;
+      } catch (error) {
+        return fail(error);
+      }
+    },
+    [commit, fail],
+  );
+
+  /** 切换常用标记。 */
+  const toggleFavorite = useCallback(
+    async (id: string): Promise<boolean> => {
+      try {
+        const bookmark = await api.toggleFavorite(id);
+        const prev = storeRef.current;
+        commit({
+          ...prev,
+          bookmarks: reindexBookmarks(
+            prev.bookmarks.map((item) => (item.id === id ? bookmark : item)),
+          ),
+        });
+        return true;
+      } catch (error) {
+        return fail(error);
+      }
+    },
+    [commit, fail],
+  );
 
   /**
-   * 新增收藏。
+   * 拖拽排序 / 上移下移：一次事务写入新顺序。
    *
-   * 超过软上限 MAX_BOOKMARKS 时拒绝并给出提示——但**只拦界面上手点的**，
-   * 导入走的是 MAX_BOOKMARKS_HARD 与容量校验，因此已经导入 6000 条的用户
-   * 不会因为手点一条就被永久锁死。
-   *
-   * 旧实现完全不校验条数，而导入时强制卡上限，导致「攒到 2001 条 → 导出成功 →
-   * 换电脑导入直接被拒」的往返断裂。这是必须修的 bug。
+   * 服务端按 pairs 落库，本地必须照着改一遍，
+   * 否则刷新前看到的顺序与服务端不一致。
    */
-  const addBookmark = useCallback(
-    (input: BookmarkInput): boolean => {
-      const prev = storeRef.current;
-      if (prev.bookmarks.length >= MAX_BOOKMARKS) {
-        setPersistError(
-          makeNotice(
-            `收藏数量已达建议上限 ${MAX_BOOKMARKS} 条。请先整理或删除一些收藏再添加。`,
-            'error',
-          ),
-        );
-        return false;
-      }
-      const siblings = prev.bookmarks.filter(
-        (bookmark) => bookmark.categoryId === input.categoryId && bookmark.favorite === false,
-      );
-      const nextOrder = siblings.reduce((max, item) => Math.max(max, item.order), -1) + 1;
-      const next: Bookmark = {
-        id: createId('bm'),
-        name: input.name.trim(),
-        url: normalizeUrl(input.url),
-        description: input.description.trim(),
-        categoryId: input.categoryId,
-        favorite: false,
-        order: nextOrder,
-        visits: 0,
-        lastVisitedAt: 0,
-        createdAt: Date.now(),
-        tags: normalizeTags(input.tags),
-      };
-      return commit({ ...prev, bookmarks: reindexBookmarks([...prev.bookmarks, next]) });
-    },
-    [commit],
-  );
-
-  const updateBookmark = useCallback(
-    (id: string, input: BookmarkInput): boolean => {
-      const prev = storeRef.current;
-      return commit({
-        ...prev,
-        bookmarks: reindexBookmarks(
-          prev.bookmarks.map((bookmark) =>
-            bookmark.id === id
-              ? {
-                  ...bookmark,
-                  name: input.name.trim(),
-                  url: normalizeUrl(input.url),
-                  description: input.description.trim(),
-                  categoryId: input.categoryId,
-                  tags: normalizeTags(input.tags),
-                }
-              : bookmark,
-          ),
-        ),
-      });
-    },
-    [commit],
-  );
-
-  const deleteBookmark = useCallback(
-    (id: string): boolean => {
-      const prev = storeRef.current;
-      return commit({
-        ...prev,
-        bookmarks: reindexBookmarks(prev.bookmarks.filter((bookmark) => bookmark.id !== id)),
-      });
-    },
-    [commit],
-  );
-
-  const toggleFavorite = useCallback(
-    (id: string): boolean => {
-      const prev = storeRef.current;
-      return commit({
-        ...prev,
-        bookmarks: reindexBookmarks(
-          prev.bookmarks.map((bookmark) =>
-            bookmark.id === id ? { ...bookmark, favorite: !bookmark.favorite } : bookmark,
-          ),
-        ),
-      });
-    },
-    [commit],
-  );
-
-  /** 在同一分类、同一常用分组内上移（delta=-1）或下移（delta=1）。 */
-  const moveBookmark = useCallback(
-    (id: string, delta: -1 | 1): boolean => {
-      const prev = storeRef.current;
-      const target = prev.bookmarks.find((bookmark) => bookmark.id === id);
-      if (!target) {
+  const reorderBookmarks = useCallback(
+    async (pairs: { id: string; order: number }[]): Promise<boolean> => {
+      if (pairs.length === 0) {
         return true;
       }
-      const group = prev.bookmarks
-        .filter((bookmark) => getGroupKey(bookmark) === getGroupKey(target))
-        .sort((a, b) => a.order - b.order || a.createdAt - b.createdAt);
-
-      const index = group.findIndex((bookmark) => bookmark.id === id);
-      const swapIndex = index + delta;
-      if (index < 0 || swapIndex < 0 || swapIndex >= group.length) {
+      try {
+        await api.reorderBookmarks(pairs);
+        const orderById = new Map(pairs.map((pair) => [pair.id, pair.order]));
+        const prev = storeRef.current;
+        commit({
+          ...prev,
+          bookmarks: reindexBookmarks(
+            prev.bookmarks.map((bookmark) =>
+              orderById.has(bookmark.id)
+                ? { ...bookmark, order: orderById.get(bookmark.id) ?? bookmark.order }
+                : bookmark,
+            ),
+          ),
+        });
         return true;
+      } catch (error) {
+        return fail(error);
       }
-
-      const reordered = [...group];
-      const [moved] = reordered.splice(index, 1);
-      reordered.splice(swapIndex, 0, moved);
-      const orderById = new Map(reordered.map((bookmark, i) => [bookmark.id, i]));
-
-      return commit({
-        ...prev,
-        bookmarks: prev.bookmarks.map((bookmark) =>
-          orderById.has(bookmark.id)
-            ? { ...bookmark, order: orderById.get(bookmark.id) ?? bookmark.order }
-            : bookmark,
-        ),
-      });
     },
-    [commit],
+    [commit, fail],
   );
 
   /**
    * 记录一次访问：次数 +1 并更新时间戳。
    *
-   * 只在内存里累加，延迟合并落盘（见 flushVisits）。这样 5000 条库下每次点击
-   * 不再触发 1MB 的序列化与写盘，界面不会卡顿。
+   * 换成数据库之后不需要再「延迟合并落盘」——单行 UPDATE 很便宜，
+   * 每次点击直接写一次即可。
+   * 失败不回滚本地计数：访问统计是「丢了也无所谓」的数据，
+   * 为此弹错误会打扰用户。
    */
   const recordVisit = useCallback(
     (id: string): void => {
-      const pending = pendingVisitsRef.current;
-      pending.set(id, (pending.get(id) ?? 0) + 1);
-      scheduleFlush();
+      const prev = storeRef.current;
+      const now = Date.now();
+      commit({
+        ...prev,
+        bookmarks: prev.bookmarks.map((item) =>
+          item.id === id ? { ...item, visits: item.visits + 1, lastVisitedAt: now } : item,
+        ),
+      });
+      void api
+        .visitBookmark(id)
+        .then((result) => {
+          const current = storeRef.current;
+          commit({
+            ...current,
+            bookmarks: current.bookmarks.map((item) =>
+              item.id === id
+                ? { ...item, visits: result.visits, lastVisitedAt: result.lastVisitedAt }
+                : item,
+            ),
+          });
+        })
+        .catch(() => undefined);
     },
-    [scheduleFlush],
+    [commit],
   );
 
-  /**
-   * 批量移动到指定分类。
-   *
-   * 导入上千条书签后只能逐条整理等于无法维护，因此这是大库用户的刚需。
-   */
+  /** 批量移动到指定分类。 */
   const bulkMove = useCallback(
-    (ids: string[], categoryId: string): boolean => {
+    async (ids: string[], categoryId: string): Promise<boolean> => {
       if (ids.length === 0) {
         return true;
       }
-      const prev = storeRef.current;
-      if (!prev.categories.some((category) => category.id === categoryId)) {
-        return false;
-      }
-      const target = new Set(ids);
-      // 先落盘待处理的访问计数，避免这次移动把它们覆盖掉。
-      flushVisits();
-      const current = storeRef.current;
-      return commit({
-        ...current,
-        bookmarks: reindexBookmarks(
-          current.bookmarks.map((bookmark) =>
-            target.has(bookmark.id) ? { ...bookmark, categoryId } : bookmark,
+      try {
+        await api.bulkAction(ids, 'move', { categoryId });
+        const target = new Set(ids);
+        const prev = storeRef.current;
+        commit({
+          ...prev,
+          bookmarks: reindexBookmarks(
+            prev.bookmarks.map((item) =>
+              target.has(item.id) ? { ...item, categoryId } : item,
+            ),
           ),
-        ),
-      });
+        });
+        return true;
+      } catch (error) {
+        return fail(error);
+      }
     },
-    [commit, flushVisits],
+    [commit, fail],
   );
 
   /** 批量删除。 */
   const bulkDelete = useCallback(
-    (ids: string[]): boolean => {
+    async (ids: string[]): Promise<boolean> => {
       if (ids.length === 0) {
         return true;
       }
-      flushVisits();
-      const current = storeRef.current;
-      const target = new Set(ids);
-      return commit({
-        ...current,
-        bookmarks: reindexBookmarks(
-          current.bookmarks.filter((bookmark) => !target.has(bookmark.id)),
-        ),
-      });
+      try {
+        await api.bulkAction(ids, 'delete');
+        const target = new Set(ids);
+        const prev = storeRef.current;
+        commit({
+          ...prev,
+          bookmarks: reindexBookmarks(prev.bookmarks.filter((item) => !target.has(item.id))),
+        });
+        return true;
+      } catch (error) {
+        return fail(error);
+      }
     },
-    [commit, flushVisits],
+    [commit, fail],
   );
 
   /** 批量设置常用标记。 */
   const bulkSetFavorite = useCallback(
-    (ids: string[], favorite: boolean): boolean => {
+    async (ids: string[], favorite: boolean): Promise<boolean> => {
       if (ids.length === 0) {
         return true;
       }
-      flushVisits();
-      const current = storeRef.current;
-      const target = new Set(ids);
-      return commit({
-        ...current,
-        bookmarks: reindexBookmarks(
-          current.bookmarks.map((bookmark) =>
-            target.has(bookmark.id) ? { ...bookmark, favorite } : bookmark,
+      try {
+        await api.bulkAction(ids, 'favorite', { favorite });
+        const target = new Set(ids);
+        const prev = storeRef.current;
+        commit({
+          ...prev,
+          bookmarks: reindexBookmarks(
+            prev.bookmarks.map((item) =>
+              target.has(item.id) ? { ...item, favorite } : item,
+            ),
           ),
-        ),
-      });
+        });
+        return true;
+      } catch (error) {
+        return fail(error);
+      }
     },
-    [commit, flushVisits],
+    [commit, fail],
   );
 
   /**
-   * 新增分类。parentId 传入则为二级分类，否则为一级分类。
-   * 重名检查只在同一父分类下比较：允许「AI 工具 / 写作」与「效率 / 写作」并存。
+   * 标记 / 取消「稍后阅读收集箱」。
+   *
+   * 进收集箱的条目会从正常列表里消失（服务端检索默认排除 inbox），
+   * 所以这个操作同时影响「在哪能看到它」。
    */
+  const toggleInbox = useCallback(
+    async (id: string): Promise<boolean> => {
+      try {
+        const prev = storeRef.current;
+        const target = prev.bookmarks.find((bookmark) => bookmark.id === id);
+        if (!target) {
+          return false;
+        }
+        const next = !target.inbox;
+        await api.bulkAction([id], 'inbox', { inbox: next });
+        commit({
+          ...prev,
+          bookmarks: prev.bookmarks.map((bookmark) =>
+            bookmark.id === id ? { ...bookmark, inbox: next } : bookmark,
+          ),
+        });
+        return true;
+      } catch (error) {
+        return fail(error);
+      }
+    },
+    [commit, fail],
+  );
+
+  /**
+   * 归档：把收集箱里的条目移进分类并清掉收集箱标记。
+   *
+   * 不给 categoryId 就归档到它原本所在的分类——「一键归档」最常用的情况
+   * 就是「先丢进收集箱，回头再整理」，默认落回原处最不容易出错。
+   */
+  const bulkArchive = useCallback(
+    async (ids: string[], categoryId?: string): Promise<boolean> => {
+      if (ids.length === 0) {
+        return true;
+      }
+      try {
+        await api.bulkAction(ids, 'archive', categoryId ? { categoryId } : {});
+        const target = new Set(ids);
+        const prev = storeRef.current;
+        commit({
+          ...prev,
+          bookmarks: prev.bookmarks.map((bookmark) =>
+            target.has(bookmark.id)
+              ? {
+                  ...bookmark,
+                  inbox: false,
+                  categoryId: categoryId ?? bookmark.categoryId,
+                }
+              : bookmark,
+          ),
+        });
+        return true;
+      } catch (error) {
+        return fail(error);
+      }
+    },
+    [commit, fail],
+  );
+
+  /* ───────────────────────── 分类 ───────────────────────── */
+  /** 新增分类。parentId 传入则为二级分类，否则为一级分类。 */
   const addCategory = useCallback(
-    (name: string, parentId: string | null = null): boolean => {
+    async (name: string, parentId: string | null = null): Promise<boolean> => {
       const trimmed = name.trim();
       if (!trimmed) {
         return false;
       }
       const prev = storeRef.current;
-      // 父分类必须真实存在且是一级分类，否则降级为一级分类（不制造孤儿或三级）。
       const resolvedParent =
         parentId && prev.categories.some((c) => c.id === parentId && c.parentId === null)
           ? parentId
           : null;
       if (
         prev.categories.some(
-          (category) =>
-            category.parentId === resolvedParent && isSameName(category.name, trimmed),
+          (category) => category.parentId === resolvedParent && isSameName(category.name, trimmed),
         )
       ) {
         return false;
       }
-      // order 只在同层级内连续：二级分类从 0 开始排，不与一级分类抢序号。
-      const siblings = prev.categories.filter((category) => category.parentId === resolvedParent);
-      const maxOrder = siblings.reduce((max, item) => Math.max(max, item.order), -1);
-      return commit({
-        ...prev,
-        categories: [
-          ...prev.categories,
-          { id: createId('cat'), name: trimmed, order: maxOrder + 1, parentId: resolvedParent },
-        ],
-      });
+      try {
+        const category = await api.createCategory(trimmed, resolvedParent);
+        commit({ ...storeRef.current, categories: [...storeRef.current.categories, category] });
+        return true;
+      } catch (error) {
+        return fail(error);
+      }
     },
-    [commit],
+    [commit, fail],
   );
 
+  /** 重命名分类。 */
   const renameCategory = useCallback(
-    (id: string, name: string): boolean => {
+    async (id: string, name: string): Promise<boolean> => {
       const trimmed = name.trim();
       if (!trimmed || id === UNCATEGORIZED_ID) {
         return false;
@@ -640,7 +709,6 @@ export function useBookmarks() {
       if (!target) {
         return false;
       }
-      // 同层级内不允许重名；不同父分类下可以同名。
       if (
         prev.categories.some(
           (category) =>
@@ -651,14 +719,20 @@ export function useBookmarks() {
       ) {
         return false;
       }
-      return commit({
-        ...prev,
-        categories: prev.categories.map((category) =>
-          category.id === id ? { ...category, name: trimmed } : category,
-        ),
-      });
+      try {
+        const category = await api.renameCategory(id, trimmed);
+        commit({
+          ...storeRef.current,
+          categories: storeRef.current.categories.map((item) =>
+            item.id === id ? category : item,
+          ),
+        });
+        return true;
+      } catch (error) {
+        return fail(error);
+      }
     },
-    [commit],
+    [commit, fail],
   );
 
   /**
@@ -666,10 +740,9 @@ export function useBookmarks() {
    *
    * 删除一级分类时必须连同它的二级分类一起删除：否则子分类会变成指向
    * 不存在父级的孤儿，筛选栏会渲染出永远点不进去的条目。
-   * order 重排按层级分别进行，保持同级内连续。
    */
   const deleteCategory = useCallback(
-    (id: string): boolean => {
+    async (id: string): Promise<boolean> => {
       if (id === UNCATEGORIZED_ID) {
         return false;
       }
@@ -680,49 +753,41 @@ export function useBookmarks() {
           doomed.add(category.id);
         }
       }
-
-      // 同层级内重排 order，保持连续。
-      const orderById = new Map<string, number>();
-      const counters = new Map<string | null, number>();
-      for (const category of prev.categories) {
-        if (doomed.has(category.id)) {
-          continue;
-        }
-        const key = category.parentId;
-        const next = counters.get(key) ?? 0;
-        orderById.set(category.id, next);
-        counters.set(key, next + 1);
-      }
-
-      return commit({
-        ...prev,
-        categories: prev.categories
-          .filter((category) => !doomed.has(category.id))
-          .map((category) => ({ ...category, order: orderById.get(category.id) ?? category.order })),
-        bookmarks: reindexBookmarks(
-          prev.bookmarks.map((bookmark) =>
-            doomed.has(bookmark.categoryId)
-              ? { ...bookmark, categoryId: UNCATEGORIZED_ID }
-              : bookmark,
+      try {
+        await api.deleteCategory(id);
+        const current = storeRef.current;
+        commit({
+          ...current,
+          categories: current.categories.filter((category) => !doomed.has(category.id)),
+          bookmarks: reindexBookmarks(
+            current.bookmarks.map((bookmark) =>
+              doomed.has(bookmark.categoryId)
+                ? { ...bookmark, categoryId: UNCATEGORIZED_ID }
+                : bookmark,
+            ),
           ),
-        ),
-      });
+        });
+        return true;
+      } catch (error) {
+        return fail(error);
+      }
     },
-    [commit],
+    [commit, fail],
   );
 
+  /** 整体替换 store：导入覆盖走这里。 */
   const replaceStore = useCallback(
-    (next: BookmarkStore): boolean => {
-      flushVisits();
-      return commit(next);
+    async (next: BookmarkStore): Promise<boolean> => {
+      try {
+        await api.replaceStore(next);
+        commit(next);
+        return true;
+      } catch (error) {
+        return fail(error);
+      }
     },
-    [commit, flushVisits],
+    [commit, fail],
   );
-
-  const resetToSeed = useCallback((): boolean => {
-    flushVisits();
-    return commit(createSeedStore());
-  }, [commit, flushVisits]);
 
   return {
     store,
@@ -730,28 +795,34 @@ export function useBookmarks() {
     rootCategories,
     childrenByParentId,
     bookmarks,
+    normalBookmarks,
+    inboxBookmarks,
     categoryNameById,
     countByCategoryId,
     countByTag,
     tags,
     totalVisits,
     favoriteCount,
-    moveBounds,
+    /** 库是否已经读进来了。 */
+    status,
     /** 最近一次写入失败（或启动异常）信息，UI 据此提示用户。 */
     persistError,
+    /** 重新读库（离线恢复后、或用户手动刷新时用）。 */
+    reload,
     addBookmark,
     updateBookmark,
     deleteBookmark,
     toggleFavorite,
-    moveBookmark,
+    reorderBookmarks,
     recordVisit,
     bulkMove,
     bulkDelete,
     bulkSetFavorite,
+    toggleInbox,
+    bulkArchive,
     addCategory,
     renameCategory,
     deleteCategory,
     replaceStore,
-    resetToSeed,
   };
 }

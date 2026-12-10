@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Download, FileText, Share, Smartphone, X } from 'lucide-react';
+import { Download, Share, Smartphone, X } from 'lucide-react';
 import {
   detectPlatform,
   detectSurface,
@@ -13,23 +13,29 @@ const ONBOARDING_KEY = 'navhub.onboarding.done';
 interface FirstRunGuideProps {
   /** 当前数据是否仍是内置示例。示例数据存在时引导才有意义。 */
   isPristineSeed: boolean;
+  /** 收藏库是否还是空的。空库与「装着示例」是两种不同的处境，文案不能混。 */
+  isEmpty: boolean;
   /** 当前收藏条数：文案里的数字必须来自真实数据，不能硬编码。 */
   bookmarkCount: number;
-  onOpenImport: () => void;
   onDismiss: () => void;
 }
 
 /**
  * 首次使用引导。
  *
- * 解决三个问题：
+ * 解决两个问题：
  * 1. 陌生人不知道「眼前这些是示例数据」，会以为这就是产品内容；
- * 2. 导入入口原本埋在设置页 4 层深处，新用户找不到；
- * 3. iOS 用户不知道装到主屏会造成数据隔离，可能误以为数据丢了。
+ * 2. iOS 用户不知道装到主屏会造成数据隔离，可能误以为数据丢了。
  *
  * 文案里的条数**必须**由 `bookmarkCount` 动态给出：早期实现硬编码了「48 个网站」，
  * 而种子实际只有 46 条，用户会以为产品连自己有几条示例都算不清。
  * 种子数据增删后硬编码必然再次对不上，所以改成读真实数据。
+ *
+ * ## 为什么首页不放导入导出
+ *
+ * 导入导出现在统一放在「设置 → 导入 / 导出」。首页只留一句指路，
+ * 不放按钮、不放各浏览器导出步骤——那些步骤在设置页里已经写全了，
+ * 首页重复一份只会让人以为有两处入口，而两处的行为还不一样。
  *
  * ## 为什么 iOS 必须前置安装引导
  *
@@ -48,8 +54,8 @@ interface FirstRunGuideProps {
  */
 export function FirstRunGuide({
   isPristineSeed,
+  isEmpty,
   bookmarkCount,
-  onOpenImport,
   onDismiss,
 }: FirstRunGuideProps) {
   const [platform, setPlatform] = useState<PlatformKind>('desktop');
@@ -67,12 +73,14 @@ export function FirstRunGuide({
       <div className="flex items-start justify-between gap-3">
         <div>
           <h2 className="text-xl font-extrabold">
-            {isPristineSeed ? '欢迎使用拾页 NavHub' : '把你的书签搬进来'}
+            {isPristineSeed || isEmpty ? '欢迎使用拾页 NavHub' : '把你的书签搬进来'}
           </h2>
           <p className="mt-1 text-sm text-ink-secondary">
-            {isPristineSeed
-              ? `现在看到的 ${bookmarkCount} 个网站是内置示例，用来展示分类、搜索和标签怎么用。你的真实收藏要自己导入。`
-              : '数据只保存在当前浏览器里。换设备或清缓存前请先导出备份。'}
+            {isEmpty
+              ? '收藏库还是空的。管理员登录后可以导入你自己的书签；也可以先用内置示例看看它怎么用。'
+              : isPristineSeed
+                ? `现在看到的 ${bookmarkCount} 个网站是内置示例，用来展示分类、搜索和标签怎么用。导入你自己的书签请到「设置 → 导入 / 导出」。`
+                : '数据存在部署这个应用的服务器上。换设备前请先到「设置 → 导入 / 导出」导出一份备份。'}
           </p>
         </div>
         <button
@@ -91,11 +99,11 @@ export function FirstRunGuide({
             <Smartphone className="h-4 w-4" />
             先做这一步：装到主屏幕
           </h3>
-          <p className="mt-1.5 text-sm text-ink-fixed">
-            在 iPhone / iPad 上，Safari 会在连续 7 个使用日没有交互后清空本站数据，
-            且<strong>没有任何提示</strong>。装到主屏幕可以避免这个问题。
-          </p>
-          <ol className="mt-3 flex flex-col gap-1.5 text-sm text-ink-fixed">
+        <p className="mt-1.5 text-sm text-ink-fixed">
+          在 iPhone / iPad 上，Safari 会在连续 7 个使用日没有交互后清空本站的
+          <strong>离线缓存</strong>，且没有任何提示。装到主屏幕可以避免这个问题。
+          （你的收藏本身存在服务器上，浏览器清不掉它。）
+        </p>          <ol className="mt-3 flex flex-col gap-1.5 text-sm text-ink-fixed">
             <li className="flex items-start gap-2">
               <span className="font-mono font-extrabold">1.</span>
               <span>
@@ -109,46 +117,24 @@ export function FirstRunGuide({
             <li className="flex items-start gap-2">
               <span className="font-mono font-extrabold">3.</span>
               <span>
-                <strong>从主屏幕图标打开本站</strong>，再导入书签
+                <strong>从主屏幕图标打开本站</strong>，再登录
               </span>
             </li>
           </ol>
           <p className="mt-3 rounded-lg border-2 border-ink bg-page p-2.5 text-xs font-bold text-ink">
             重要：主屏幕应用是一个<strong>独立的存储空间</strong>，
-            你在 Safari 里已有的数据不会跟过来。这是 Apple 的设计，不是 bug。
-            所以必须先装、再从主屏打开、最后才导入。
+            Safari 里的离线缓存不会跟过来（收藏在服务器上，所以不受影响）。
+            这是 Apple 的设计，不是 bug——装完从主屏打开，登录一次即可。
           </p>
         </div>
       )}
 
-      <div className="mt-4 rounded-lg border-2 border-ink bg-page p-4">
-        <h3 className="flex items-center gap-2 text-sm font-extrabold">
-          <FileText className="h-4 w-4" />
-          从浏览器导入书签
-        </h3>
-        <ol className="mt-2 flex flex-col gap-1 text-sm text-ink-secondary">
-          <li>
-            <strong className="text-ink">Chrome / Edge</strong>：书签管理器（Ctrl+Shift+O）→ 右上角 ⋮ → 导出书签
-          </li>
-          <li>
-            <strong className="text-ink">Firefox</strong>：书签 → 管理书签 → 导入和备份 → 导出书签为 HTML
-          </li>
-          <li>
-            <strong className="text-ink">Safari</strong>：文件 → 导出 → 书签
-          </li>
-        </ol>
-        <button type="button" className="stamp-btn stamp-btn-primary mt-3" onClick={onOpenImport}>
-          <FileText className="h-4 w-4" />
-          选择书签文件
-        </button>
-      </div>
-
       <div className="mt-4 flex items-start gap-2 rounded-lg border-2 border-ink bg-butter p-3 text-xs font-bold text-ink-fixed">
         <Download className="mt-0.5 h-4 w-4 shrink-0" />
         <span>
-          数据只存在当前浏览器里，不会上传到任何服务器。
-          换电脑、换浏览器、清理浏览数据都会丢，<strong>不会有任何提示</strong>——
-          所以请定期在「设置」里导出备份。
+          收藏存在部署这个应用的服务器上，不在浏览器里，也不会上传到任何第三方服务。
+          清理浏览器数据不会让它消失；服务停机、磁盘损坏或目录被删时数据会一起丢失，
+          所以请定期在「设置 → 导入 / 导出」里导出一份备份。
         </span>
       </div>
     </section>
@@ -160,7 +146,7 @@ export function hasSeenOnboarding(): boolean {
   try {
     return window.localStorage.getItem(ONBOARDING_KEY) === '1';
   } catch {
-    // 存储不可用时每次都显示引导：宁可多看一次，也不要让新用户找不到导入入口。
+    // 存储不可用时每次都显示引导：宁可多看一次，也不要让新用户错过安装提示。
     return false;
   }
 }

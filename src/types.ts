@@ -21,6 +21,20 @@ export interface Bookmark {
    * 搜索仍会匹配标签，避免用户已有的标签信息丢失。
    */
   tags: string[];
+  /**
+   * 备注 / 摘录。
+   * 与描述不同：描述是「这是什么」，备注是「我为什么收藏它、里面有什么」。
+   * 进全文检索索引。
+   */
+  notes: string;
+  /** 是否在「稍后阅读收集箱」里（还没决定放哪个分类）。 */
+  inbox: boolean;
+  /** 回收站：删除时间戳；null 表示没进回收站。 */
+  deletedAt: number | null;
+  /** 失效检测结果：HTTP 状态码；null 表示还没检测过。 */
+  linkStatus: number | null;
+  /** 上次检测时间。 */
+  linkCheckedAt: number | null;
 }
 
 /**
@@ -47,8 +61,12 @@ export interface BookmarkInput {
   name: string;
   url: string;
   description: string;
+  /** 备注 / 摘录：与描述不同，是「我为什么收藏它」。 */
+  notes?: string;
   categoryId: string;
   tags: string[];
+  /** 是否放进「稍后阅读收集箱」。 */
+  inbox?: boolean;
 }
 
 /** Toast 提示。 */
@@ -59,10 +77,14 @@ export interface ToastItem {
 }
 
 /**
- * 排序方式：只按访问次数，方向可切换。
- * desc：访问多的在前（默认）｜asc：访问少的在前
+ * 排序方式。
+ *
+ * - `visits-desc` / `visits-asc`：按访问次数，默认方向可切换。
+ * - `order-asc`：按手动顺序（sort_order）。**只有这个模式下拖拽排序与上移/下移才有意义**——
+ *   另外两种模式下位置由访问次数决定，手动顺序只作为并列时的兜底，
+ *   拖了也看不出来。
  */
-export type SortMode = 'visits-desc' | 'visits-asc';
+export type SortMode = 'visits-desc' | 'visits-asc' | 'order-asc';
 
 /** 页面路由。「我的收藏」已改为探索页侧栏的「已收藏」筛选项，不再是独立路由。 */
 export type RouteName = 'home' | 'explore' | 'rank' | 'tags' | 'settings';
@@ -190,38 +212,56 @@ export interface NavHubBackup {
 }
 
 /**
- * 快照触发原因：不同原因的保留优先级不同。
+ * 快照触发原因。
  *
- * 淘汰规则（见 snapshot.ts 的 createSnapshot）：超出份数或预算时**优先**淘汰
- * 手动快照；只有当全部都是破坏性操作前的快照时，才淘汰其中最旧的一份——
- * 「优先保留」不等于「永不淘汰」，否则新快照永远存不进去。
+ * 手动与自动是**两条独立的链**（额度分开算，见 server/snapshots.mjs）：
+ * 手动链满了才淘汰手动的，自动链满了才淘汰自动的。
  */
 export type SnapshotReason =
-  /** 导入覆盖前。优先保留。 */
+  /** 导入覆盖前自动存的。 */
   | 'before-import'
-  /** 批量删除前。优先保留。 */
+  /** 批量删除前自动存的。 */
   | 'before-bulk-delete'
-  /** 恢复预置数据前。优先保留。 */
+  /** 恢复预置数据前自动存的（旧快照遗留，新流程不再产生）。 */
   | 'before-reset'
-  /** 用户手动创建。最先被淘汰。 */
+  /** 用户手动创建。 */
   | 'manual';
 
-/** 快照索引项：只存元信息，内容在独立键里。 */
+/**
+ * 快照元信息。
+ *
+ * 快照改成增量存储后，磁盘上是「一份共享基座（全量）+ 每份快照一份增量」，
+ * 这里只存索引信息。
+ */
 export interface SnapshotMeta {
-  /** 快照内容所在的 localStorage 键。 */
-  key: string;
+  /** 快照 id。 */
+  id: string;
   createdAt: number;
   reason: SnapshotReason;
   bookmarkCount: number;
   categoryCount: number;
-  /** 压缩后的字符数（用于预算判断）。 */
-  chars: number;
+  /** 快照文件大小（字节）。增量快照通常只有几 KB。 */
+  bytes: number;
+  /** 存储形态：`delta` 是增量，`full-db` 是旧版的 .db 全量副本。 */
+  kind?: 'base' | 'delta' | 'full-db';
+  /** 归属的链：`manual` 是用户手动存的，`auto` 是破坏性操作前自动存的。 */
+  chain?: 'manual' | 'auto' | 'base';
 }
 
-/** 快照内容：一份完整 store 的压缩文本 + 元信息。 */
-export interface SnapshotPayload {
-  meta: SnapshotMeta;
-  /** compress() 的产物。 */
-  data: string;
+/** 快照触发原因 → 用户看得懂的文案。 */
+export function reasonLabel(reason: SnapshotReason): string {
+  switch (reason) {
+    case 'before-import':
+      return '导入前自动备份';
+    case 'before-bulk-delete':
+      return '批量删除前自动备份';
+    case 'before-reset':
+      return '恢复预置前自动备份';
+    case 'manual':
+      return '手动创建';
+    default:
+      // 出现未知原因时不能让标题渲染成空白。
+      return '快照';
+  }
 }
 

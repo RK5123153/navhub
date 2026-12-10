@@ -5,6 +5,7 @@ import {
   MAX_TAGS_PER_BOOKMARK,
   UNCATEGORIZED_ID,
 } from '../constants';
+import { useOffline } from '../api/offline';
 import type { Bookmark, BookmarkInput, Category } from '../types';
 import { getUrlIssue, normalizeUrl, type UrlIssue } from '../utils/url';
 import { Modal } from './Modal';
@@ -16,8 +17,12 @@ interface BookmarkFormProps {
   categories: Category[];
   /** 已有标签，用于输入时给出候选（点一下就能加）。 */
   knownTags: string[];
-  /** 返回 false 表示保存失败（如超出存储上限），此时弹窗保持打开以便用户处理。 */
-  onSubmit: (input: BookmarkInput) => boolean;
+  /**
+   * 返回 false 表示保存失败，此时弹窗保持打开以便用户处理。
+   *
+   * 改成异步：写操作要先等后端事务成功，才能算「保存了」。
+   */
+  onSubmit: (input: BookmarkInput) => Promise<boolean>;
   onClose: () => void;
 }
 
@@ -40,8 +45,10 @@ const EMPTY_FORM: BookmarkInput = {
   name: '',
   url: '',
   description: '',
+  notes: '',
   categoryId: UNCATEGORIZED_ID,
   tags: [],
+  inbox: false,
 };
 
 /** 新增 / 编辑收藏的弹窗表单，带必填与 URL 合法性校验。 */
@@ -56,6 +63,8 @@ export function BookmarkForm({
   const [form, setForm] = useState<BookmarkInput>(EMPTY_FORM);
   const [errors, setErrors] = useState<FormErrors>({});
   const [tagDraft, setTagDraft] = useState('');
+  /** 离线只读时不能保存：按钮直接禁用，而不是点了才报错。 */
+  const offline = useOffline();
 
   /**
    * 分类下拉的选项：把两级分类拍平成带缩进前缀的列表。
@@ -83,8 +92,10 @@ export function BookmarkForm({
         name: initial.name,
         url: initial.url,
         description: initial.description,
+        notes: initial.notes,
         categoryId: initial.categoryId,
         tags: initial.tags,
+        inbox: initial.inbox,
       });
     } else {
       setForm({
@@ -150,7 +161,7 @@ export function BookmarkForm({
     return Object.keys(nextErrors).length === 0;
   };
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!validate()) {
       return;
@@ -164,7 +175,7 @@ export function BookmarkForm({
         )
       : form.tags;
 
-    const saved = onSubmit({
+    const saved = await onSubmit({
       ...form,
       tags,
       // 提交前统一补全协议，保证存储的是完整可点击的地址。
@@ -251,6 +262,39 @@ export function BookmarkForm({
           />
         </div>
 
+        {/*
+          备注：与描述分开。描述回答「这是什么」，备注回答「我为什么留着它、
+          里面有什么值得记的」。备注进全文检索索引——很多年以后能想起来的
+          往往不是站点名，而是当时写的那句话。
+        */}
+        <div>
+          <label htmlFor="bookmark-notes" className="stamp-label">
+            备注 / 摘录
+          </label>
+          <textarea
+            id="bookmark-notes"
+            className="stamp-input min-h-[4rem] resize-y"
+            value={form.notes ?? ''}
+            onChange={(event) => setForm({ ...form, notes: event.target.value })}
+            placeholder="为什么收藏它？或者摘录一段关键内容。"
+          />
+        </div>
+
+        <label className="flex cursor-pointer items-center gap-2 rounded-lg border-2 border-ink bg-page px-3 py-2">
+          <input
+            type="checkbox"
+            checked={form.inbox ?? false}
+            onChange={(event) => setForm({ ...form, inbox: event.target.checked })}
+            className="shrink-0 accent-coral"
+          />
+          <span className="text-sm">
+            <strong className="font-extrabold">放进「稍后阅读收集箱」</strong>
+            <span className="mt-0.5 block text-xs text-ink-secondary">
+              收集箱里的收藏不出现在正常列表里，归档到分类后才回去。
+            </span>
+          </span>
+        </label>
+
         {/* 标签：跨分类的第二个维度，输入回车即添加 */}
         <div>
           <label htmlFor="bookmark-tag" className="stamp-label">
@@ -305,7 +349,12 @@ export function BookmarkForm({
           <button type="button" className="stamp-btn stamp-btn-ghost" onClick={onClose}>
             取消
           </button>
-          <button type="submit" className="stamp-btn stamp-btn-primary">
+          <button
+            type="submit"
+            className="stamp-btn stamp-btn-primary disabled:cursor-not-allowed disabled:opacity-60"
+            disabled={offline}
+            title={offline ? '离线只读，暂时不能保存' : undefined}
+          >
             {initial ? '保存修改' : '添加'}
           </button>
         </div>

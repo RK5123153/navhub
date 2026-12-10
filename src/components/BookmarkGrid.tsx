@@ -17,6 +17,23 @@ interface BookmarkGridProps {
   onToggleFavorite: (bookmark: Bookmark) => void;
   onDelete: (bookmark: Bookmark) => void;
   onVisit: (id: string) => void;
+  /** 拖拽排序（只在「手动顺序」排序下启用）。 */
+  draggable?: boolean;
+  draggingId?: string | null;
+  dropTargetId?: string | null;
+  onDragStart?: (bookmark: Bookmark) => void;
+  onDragOver?: (bookmark: Bookmark) => void;
+  onDrop?: (bookmark: Bookmark) => void;
+  onDragEnd?: () => void;
+  /** 上移 / 下移。 */
+  onMove?: (bookmark: Bookmark, delta: -1 | 1) => void;
+  /** 每条收藏在其分组内是否还能上移 / 下移。 */
+  moveBounds?: Map<string, { canMoveUp: boolean; canMoveDown: boolean }>;
+  /** 归档（收集箱视图里出现）。 */
+  onArchive?: (bookmark: Bookmark) => void;
+  /** 回收站视图里的还原 / 彻底删除。 */
+  onRestore?: (bookmark: Bookmark) => void;
+  onPurge?: (bookmark: Bookmark) => void;
 }
 
 /**
@@ -40,6 +57,18 @@ export function BookmarkGrid({
   onToggleFavorite,
   onDelete,
   onVisit,
+  draggable = false,
+  draggingId = null,
+  dropTargetId = null,
+  onDragStart,
+  onDragOver,
+  onDrop,
+  onDragEnd,
+  onMove,
+  moveBounds,
+  onArchive,
+  onRestore,
+  onPurge,
 }: BookmarkGridProps) {
   const remaining = totalCount - bookmarks.length;
 
@@ -58,6 +87,19 @@ export function BookmarkGrid({
             onToggleFavorite={onToggleFavorite}
             onDelete={onDelete}
             onVisit={onVisit}
+            draggable={draggable}
+            isDragging={draggingId === bookmark.id}
+            isDropTarget={dropTargetId === bookmark.id}
+            onDragStart={onDragStart}
+            onDragOver={onDragOver}
+            onDrop={onDrop}
+            onDragEnd={onDragEnd}
+            onMove={onMove}
+            onArchive={onArchive}
+            onRestore={onRestore}
+            onPurge={onPurge}
+            canMoveUp={moveBounds?.get(bookmark.id)?.canMoveUp ?? false}
+            canMoveDown={moveBounds?.get(bookmark.id)?.canMoveDown ?? false}
           />
         ))}
       </div>

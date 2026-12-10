@@ -1,8 +1,11 @@
 import { useCallback, useMemo, useState } from 'react';
 import {
+  Activity,
   ArrowDownWideNarrow,
   ArrowUpNarrowWide,
   CheckSquare,
+  GripVertical,
+  Inbox,
   Pencil,
   Plus,
   Search,
@@ -10,8 +13,9 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { SECTION_PAGE_SIZE } from '../constants';
+import { useOffline } from '../api/offline';
 import type { Bookmark, Category, SortMode } from '../types';
+import { computeReorder } from '../utils/dragSort';
 import { BookmarkGrid } from './BookmarkGrid';
 import { CategoryTreeNav } from './CategoryTreeNav';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -19,8 +23,10 @@ import { EmptyState } from './EmptyState';
 import { ExploreHero } from './ExploreHero';
 
 interface ExplorePageProps {
-  /** 已按当前筛选（分类 / 已收藏 / 搜索）过滤并排好序的收藏。 */
+  /** 当前已加载的收藏（后端分页，服务端返回多少就是多少）。 */
   bookmarks: Bookmark[];
+  /** 服务端返回的命中总数：决定「加载更多」还剩多少。 */
+  filteredTotal: number;
   rootCategories: Category[];
   childrenByParentId: Map<string, Category[]>;
   countByCategoryId: Map<string, number>;
@@ -44,15 +50,59 @@ interface ExplorePageProps {
   onAddBookmark: () => void;
   /** 全部分类（批量移动的下拉需要）。 */
   categories: Category[];
-  /** 批量操作：移动到分类 / 删除 / 设常用。删除前会先存撤销点。 */
-  onBulkMove: (ids: string[], categoryId: string) => boolean;
+  /**
+   * 批量操作：移动到分类 / 删除 / 设常用。删除前会先存快照。
+   *
+   * 改成异步：写操作要先等后端事务成功，才能算「保存了」。
+   */
+  onBulkMove: (ids: string[], categoryId: string) => Promise<boolean>;
   onBulkDelete: (ids: string[]) => void;
-  onBulkSetFavorite: (ids: string[], favorite: boolean) => boolean;
+  onBulkSetFavorite: (ids: string[], favorite: boolean) => Promise<boolean>;
   // Hero 统计数字
   totalCount: number;
   totalVisits: number;
   categoryCount: number;
   tagCount: number;
+  /* ── 阶段 1 新增 ── */
+  /** 按标签筛选：空串表示不限。 */
+  tagFilter: string;
+  onTagFilterChange: (tag: string) => void;
+  /** 全部已知标签（筛选下拉的选项）。 */
+  knownTags: string[];
+  /** 全量收藏：拖拽排序要按全库顺序算新序号，不能只看当前这一页。 */
+  allBookmarks: Bookmark[];
+  /** 拖拽结束后提交新顺序（一次事务）。上移 / 下移也走这条路径。 */
+  onReorder: (pairs: { id: string; order: number }[]) => void;
+  /** 加载下一页。 */
+  onLoadMore: () => void;
+  /* ── 阶段 3：稍后阅读收集箱 ── */
+  /** 是否正在看收集箱。 */
+  inboxFilter: boolean;
+  onInboxFilterChange: (value: boolean) => void;
+  /** 收集箱里有多少条。 */
+  inboxCount: number;
+  /** 归档单条：移进分类并清掉收集箱标记。 */
+  onArchive: (id: string) => void;
+  /** 批量归档。 */
+  onBulkArchive: (ids: string[], categoryId?: string) => void;
+  /* ── 阶段 2：回收站与失效检测 ── */
+  /** 是否正在看回收站。 */
+  trashFilter: boolean;
+  onTrashFilterChange: (value: boolean) => void;
+  /** 回收站里有多少条。 */
+  trashCount: number;
+  /** 从回收站还原。 */
+  onRestore: (id: string) => void;
+  /** 彻底删除（不可还原）。 */
+  onPurge: (id: string) => void;
+  /** 手动触发链接检测。 */
+  onCheckLinks: () => void;
+  /** 检测进行中。 */
+  isChecking: boolean;
+  /** 疑似失效的条数：> 0 时给出批量移除入口。 */
+  brokenCount: number;
+  /** 批量移除疑似失效的收藏（操作前自动存快照）。 */
+  onRemoveBroken: () => void;
 }
 
 /**
@@ -66,6 +116,7 @@ interface ExplorePageProps {
  */
 export function ExplorePage({
   bookmarks,
+  filteredTotal,
   rootCategories,
   childrenByParentId,
   countByCategoryId,
@@ -92,26 +143,123 @@ export function ExplorePage({
   totalVisits,
   categoryCount,
   tagCount,
+  tagFilter,
+  onTagFilterChange,
+  knownTags,
+  allBookmarks,
+  onReorder,
+  onLoadMore,
+  inboxFilter,
+  onInboxFilterChange,
+  inboxCount,
+  onArchive,
+  onBulkArchive,
+  trashFilter,
+  onTrashFilterChange,
+  trashCount,
+  onRestore,
+  onPurge,
+  onCheckLinks,
+  isChecking,
+  brokenCount,
+  onRemoveBroken,
 }: ExplorePageProps) {
-  const [visibleCount, setVisibleCount] = useState(SECTION_PAGE_SIZE);
   const [editing, setEditing] = useState(false);
   const [selecting, setSelecting] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [isConfirmingBulkDelete, setIsConfirmingBulkDelete] = useState(false);
+  /**
+   * 离线只读时写操作入口必须**真的禁用**，不能只靠横幅提醒：
+   * 用户点了才发现没反应，比明确禁用更糟。
+   */
+  const offline = useOffline();
 
-  // 筛选条件变化时重置分页，否则「加载更多」的状态会掩盖新结果。
-  const filterKey = `${isFavoritesActive}|${activeRootId}|${activeSubId}|${sortMode}|${query}`;
-  const [lastFilterKey, setLastFilterKey] = useState(filterKey);
-  if (filterKey !== lastFilterKey) {
-    setLastFilterKey(filterKey);
-    setVisibleCount(SECTION_PAGE_SIZE);
-    // 筛选变了，之前勾选的条目可能已经不在结果里，清空避免误操作。
-    if (selectedIds.size > 0) {
-      setSelectedIds(new Set());
-    }
-  }
+  /* ── 拖拽排序 ── */
 
-  const visible = useMemo(() => bookmarks.slice(0, visibleCount), [bookmarks, visibleCount]);
+  /** 正在被拖动的卡片 id。 */
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  /** 当前的放置目标 id。 */
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+
+  /**
+   * 只有「手动顺序」排序下拖拽才有意义。
+   *
+   * 另外两种排序里位置由访问次数决定，手动顺序只是并列时的兜底——
+   * 拖完了看不出变化，用户会以为功能坏了。
+   */
+  const canDrag = sortMode === 'order-asc' && !editing && !selecting && !offline;
+
+  const handleDragStart = useCallback((bookmark: Bookmark) => {
+    setDraggingId(bookmark.id);
+  }, []);
+
+  const handleDragOver = useCallback((bookmark: Bookmark) => {
+    setDropTargetId(bookmark.id);
+  }, []);
+
+  const handleDragEnd = useCallback(() => {
+    setDraggingId(null);
+    setDropTargetId(null);
+  }, []);
+
+  const handleDrop = useCallback(
+    (target: Bookmark) => {
+      const dragged = draggingId;
+      setDraggingId(null);
+      setDropTargetId(null);
+      if (!dragged || dragged === target.id) {
+        return;
+      }
+      // 手动顺序是全局一条序列，所以要按**全库**的顺序算新序号，
+      // 只按当前这一页算会和别的分类撞号。
+      const pairs = computeReorder(allBookmarks, dragged, target.id);
+      if (pairs.length === 0) {
+        return;
+      }
+      onReorder(pairs);
+    },
+    [allBookmarks, draggingId, onReorder],
+  );
+
+  /**
+   * 每张卡片能否上移 / 下移：看它在**当前列表**里的位置。
+   *
+   * 边界按当前列表算，而不是按全库：用户看到的正是这个列表，
+   * 第一条不能上移、最后一条不能下移才符合直觉。
+   */
+  const moveBounds = useMemo(() => {
+    const bounds = new Map<string, { canMoveUp: boolean; canMoveDown: boolean }>();
+    bookmarks.forEach((bookmark, index) => {
+      bounds.set(bookmark.id, {
+        canMoveUp: index > 0,
+        canMoveDown: index < bookmarks.length - 1,
+      });
+    });
+    return bounds;
+  }, [bookmarks]);
+
+  /**
+   * 上移 / 下移：相对**当前列表**里的相邻条目。
+   *
+   * 与拖拽走同一条路径（算出新序号 → 一次事务写入），
+   * 两者的结果因此必然一致——否则用户会看到「拖一次是一种顺序，
+   * 点一次按钮又是另一种」。
+   */
+  const handleMove = useCallback(
+    (bookmark: Bookmark, delta: -1 | 1) => {
+      const index = bookmarks.findIndex((item) => item.id === bookmark.id);
+      const neighbor = bookmarks[index + delta];
+      if (index < 0 || !neighbor) {
+        return;
+      }
+      const pairs = computeReorder(allBookmarks, bookmark.id, neighbor.id);
+      if (pairs.length === 0) {
+        return;
+      }
+      onReorder(pairs);
+    },
+    [bookmarks, allBookmarks, onReorder],
+  );
 
   const toggleSelect = useCallback((id: string) => {
     setSelectedIds((prev) => {
@@ -157,9 +305,13 @@ export function ExplorePage({
   );
 
   const isDesc = sortMode === 'visits-desc';
-  const heading = isFavoritesActive
-    ? '已收藏'
-    : (activeSub?.name ?? activeRoot?.name ?? '全部收藏');
+  const heading = trashFilter
+    ? '回收站'
+    : inboxFilter
+      ? '收集箱'
+      : isFavoritesActive
+        ? '已收藏'
+        : (activeSub?.name ?? activeRoot?.name ?? '全部收藏');
 
   return (
     <>
@@ -228,8 +380,94 @@ export function ExplorePage({
               </div>
 
               <span className="shrink-0 rounded-full border-2 border-ink bg-surface px-2.5 py-1 font-mono text-xs font-bold tabular-nums text-ink">
-                {bookmarks.length} 个
+                {filteredTotal} 个
               </span>
+
+              {/*
+                收集箱：暂存「还没决定放哪」的收藏。
+                打开它的时候，分类与常用筛选都不再生效——收集箱是一个独立的视图。
+              */}
+              <button
+                type="button"
+                data-testid="explore-inbox"
+                onClick={() => onInboxFilterChange(!inboxFilter)}
+                aria-pressed={inboxFilter}
+                title="稍后阅读收集箱"
+                className={`inline-flex shrink-0 items-center gap-1 rounded-full border-2 border-ink px-2.5 py-1 text-xs font-bold transition-[transform,box-shadow,background-color] duration-150 ${
+                  inboxFilter
+                    ? 'bg-coral text-ink-fixed shadow-stamp-sm'
+                    : 'bg-surface text-ink hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-stamp-sm'
+                }`}
+              >
+                <Inbox className="h-3.5 w-3.5" />
+                收集箱
+                <span className="font-mono tabular-nums">{inboxCount}</span>
+              </button>
+
+              {/* 回收站：删除的收藏先放这里，可以还原，也可以彻底删掉。 */}
+              <button
+                type="button"
+                data-testid="explore-trash"
+                onClick={() => onTrashFilterChange(!trashFilter)}
+                aria-pressed={trashFilter}
+                title="回收站"
+                className={`inline-flex shrink-0 items-center gap-1 rounded-full border-2 border-ink px-2.5 py-1 text-xs font-bold transition-[transform,box-shadow,background-color] duration-150 ${
+                  trashFilter
+                    ? 'bg-coral text-ink-fixed shadow-stamp-sm'
+                    : 'bg-surface text-ink hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-stamp-sm'
+                }`}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                回收站
+                <span className="font-mono tabular-nums">{trashCount}</span>
+              </button>
+
+              {/* 手动检测链接存活：网络探测由服务端发起，浏览器直连会被 CORS 挡住。 */}
+              {!trashFilter && !inboxFilter && (
+                <button
+                  type="button"
+                  data-testid="explore-check-links"
+                  onClick={onCheckLinks}
+                  disabled={isChecking || offline}
+                  title="检测当前分类里的链接是否还打得开"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full border-2 border-ink bg-surface px-2.5 py-1 text-xs font-bold text-ink transition-[transform,box-shadow,background-color] duration-150 hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-stamp-sm disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  <Activity className="h-3.5 w-3.5" />
+                  {isChecking ? '检测中…' : '检测链接'}
+                </button>
+              )}
+
+              {/* 疑似失效的批量移除：删之前会自动存一份快照。 */}
+              {brokenCount > 0 && !trashFilter && !inboxFilter && (
+                <button
+                  type="button"
+                  data-testid="explore-remove-broken"
+                  onClick={onRemoveBroken}
+                  disabled={offline}
+                  title="把疑似失效的收藏移进回收站"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full border-2 border-ink bg-coral px-2.5 py-1 text-xs font-bold text-ink-fixed shadow-stamp-sm disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  移除疑似失效（{brokenCount}）
+                </button>
+              )}
+
+              {/* 标签筛选：与关键词搜索叠加，不是二选一。 */}
+              {knownTags.length > 0 && (
+                <select
+                  aria-label="按标签筛选"
+                  value={tagFilter}
+                  onChange={(event) => onTagFilterChange(event.target.value)}
+                  className="stamp-input w-auto max-w-[10rem] px-2 py-1.5 text-xs shadow-none"
+                >
+                  <option value="">全部标签</option>
+                  {knownTags.map((tag) => (
+                    <option key={tag} value={tag}>
+                      {tag}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
 
             <div className="mt-2.5 flex flex-wrap items-center gap-2">
@@ -256,12 +494,34 @@ export function ExplorePage({
                 访问次数
               </button>
 
+              {/*
+                手动顺序：拖拽排序与上移/下移只在这个模式下有意义。
+                选它的时候才给用户看拖拽把手，避免「拖了没反应」。
+              */}
+              <button
+                type="button"
+                data-testid="sort-order"
+                onClick={() => onSortChange('order-asc')}
+                aria-pressed={sortMode === 'order-asc'}
+                title="按手动顺序排列，可拖拽调整"
+                className={`inline-flex items-center gap-1 rounded-full border-2 border-ink px-3 py-1 text-xs font-bold transition-[transform,box-shadow,background-color] duration-150 ${
+                  sortMode === 'order-asc'
+                    ? 'bg-coral text-ink-fixed shadow-stamp-sm'
+                    : 'bg-surface text-ink hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-stamp-sm'
+                }`}
+              >
+                <GripVertical className="h-3.5 w-3.5" />
+                手动顺序
+              </button>
+
               {/* 新增：主按钮，位于「编辑」左侧；ml-auto 把它和编辑一起推到最右 */}
               <button
                 type="button"
                 data-testid="explore-add"
                 onClick={onAddBookmark}
-                className="stamp-btn stamp-btn-primary ml-auto px-3 py-1 text-xs"
+                disabled={offline}
+                title={offline ? '离线只读，暂时不能新增' : undefined}
+                className="stamp-btn stamp-btn-primary ml-auto px-3 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <Plus className="h-3.5 w-3.5" />
                 新增
@@ -311,22 +571,28 @@ export function ExplorePage({
                   className="stamp-btn stamp-btn-ghost px-2.5 py-1 text-xs"
                   onClick={selectAllFiltered}
                 >
-                  全选当前结果（{bookmarks.length}）
+                  全选当前结果（{filteredTotal}）
                 </button>
                 {selectedCount > 0 && (
                   <>
                     <select
-                      aria-label="移动到分类"
+                      aria-label={inboxFilter ? '归档到分类' : '移动到分类'}
                       value=""
+                      disabled={offline}
                       onChange={(event) => {
                         if (event.target.value) {
-                          onBulkMove(selectedList, event.target.value);
+                          // 收集箱视图里「移动」= 归档：移进分类并清掉收集箱标记。
+                          if (inboxFilter) {
+                            onBulkArchive(selectedList, event.target.value);
+                          } else {
+                            void onBulkMove(selectedList, event.target.value);
+                          }
                           event.target.value = '';
                         }
                       }}
-                      className="stamp-input w-auto px-2 py-1 text-xs shadow-none"
+                      className="stamp-input w-auto px-2 py-1 text-xs shadow-none disabled:cursor-not-allowed disabled:opacity-60"
                     >
-                      <option value="">移动到…</option>
+                      <option value="">{inboxFilter ? '归档到…' : '移动到…'}</option>
                       {categoryOptions.map((option) => (
                         <option key={option.id} value={option.id}>
                           {option.label}
@@ -335,15 +601,17 @@ export function ExplorePage({
                     </select>
                     <button
                       type="button"
-                      className="stamp-btn stamp-btn-ghost px-2.5 py-1 text-xs"
-                      onClick={() => onBulkSetFavorite(selectedList, true)}
+                      className="stamp-btn stamp-btn-ghost px-2.5 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-60"
+                      disabled={offline}
+                      onClick={() => void onBulkSetFavorite(selectedList, true)}
                     >
                       <Star className="h-3.5 w-3.5" />
                       设为常用
                     </button>
                     <button
                       type="button"
-                      className="stamp-btn stamp-btn-primary px-2.5 py-1 text-xs"
+                      className="stamp-btn stamp-btn-primary px-2.5 py-1 text-xs disabled:cursor-not-allowed disabled:opacity-60"
+                      disabled={offline}
                       onClick={() => setIsConfirmingBulkDelete(true)}
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -384,9 +652,9 @@ export function ExplorePage({
             />
           ) : (
             <BookmarkGrid
-              bookmarks={visible}
-              totalCount={bookmarks.length}
-              onLoadMore={() => setVisibleCount((prev) => prev + SECTION_PAGE_SIZE)}
+              bookmarks={bookmarks}
+              totalCount={filteredTotal}
+              onLoadMore={onLoadMore}
               query={query}
               editing={editing}
               selecting={selecting}
@@ -395,6 +663,18 @@ export function ExplorePage({
               onToggleFavorite={onToggleFavorite}
               onDelete={onDelete}
               onVisit={onVisit}
+              draggable={canDrag}
+              draggingId={draggingId}
+              dropTargetId={dropTargetId}
+              onDragStart={handleDragStart}
+              onDragOver={handleDragOver}
+              onDrop={handleDrop}
+              onDragEnd={handleDragEnd}
+              onMove={handleMove}
+              moveBounds={moveBounds}
+              onArchive={inboxFilter ? (bookmark) => onArchive(bookmark.id) : undefined}
+              onRestore={trashFilter ? (bookmark) => onRestore(bookmark.id) : undefined}
+              onPurge={trashFilter ? (bookmark) => onPurge(bookmark.id) : undefined}
             />
           )}
         </main>
@@ -403,7 +683,7 @@ export function ExplorePage({
       <ConfirmDialog
         isOpen={isConfirmingBulkDelete}
         title="批量删除"
-        description={`确定要删除选中的 ${selectedCount} 个收藏吗？操作前会自动存一份撤销点，删错了可以回滚。`}
+        description={`确定要删除选中的 ${selectedCount} 个收藏吗？操作前会自动存一份快照，删错了可以回滚。`}
         confirmLabel={`确认删除 ${selectedCount} 个`}
         onConfirm={() => {
           onBulkDelete(selectedList);

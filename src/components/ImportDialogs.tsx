@@ -1,6 +1,5 @@
 import { useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Folder, Info } from 'lucide-react';
-import { MAX_BOOKMARKS_HARD } from '../constants';
 import type { BookmarkStore, ImportMode, ImportReport, ScanResult, SkipReason } from '../types';
 import { materializeImport } from '../utils/importMaterialize';
 import { normalizeUrl } from '../utils/url';
@@ -14,7 +13,7 @@ const SKIP_LABELS: Record<SkipReason, string> = {
   'url-too-long': '网址过长（超过 2048 字符）',
   'duplicate-in-file': '文件内重复（同一网址出现多次）',
   'duplicate-existing': '已存在于当前数据中',
-  'over-limit': `超出上限（最多 ${MAX_BOOKMARKS_HARD} 条）`,
+  'over-limit': '超出本次导入的条数上限',
   'folder-unselected': '所在文件夹未勾选',
 };
 
@@ -64,10 +63,6 @@ export function ImportPreview({
     return [...counts.entries()].sort((a, b) => b[1] - a[1]);
   }, [scan.links]);
 
-  // 合并模式的最终条数 = 现有 + 新增（去重后）。这里用上限做粗略判断，
-  // 真实结果由 materializeImport 精确计算并在报告里给出。
-  const exceedsLimit = importable.length + current.bookmarks.length > MAX_BOOKMARKS_HARD;
-
   // 首次导入（当前只有示例数据）默认「覆盖」——把示例换成自己的书签是用户的本意。
   // 非首次默认「合并」——默认覆盖会静默丢掉用户已有数据。
   const [mode, setMode] = useState<ImportMode>(isPristineSeed ? 'replace' : 'merge');
@@ -76,17 +71,16 @@ export function ImportPreview({
   /**
    * 按钮上显示的条数。
    *
-   * 必须扣掉「与已有数据重复」与「超出上限」的部分，否则合并模式下会出现
+   * 必须扣掉「与已有数据重复」的部分，否则合并模式下会出现
    * 「合并导入（100 条）」但实际导入 0 条的误导——用户会以为成功了。
    */
   const selectedCount = useMemo(() => {
     const chosen = importable.filter((link) => !link.folderId || selected.has(link.folderId));
     if (mode === 'replace') {
-      return Math.min(chosen.length, MAX_BOOKMARKS_HARD);
+      return chosen.length;
     }
     const existingUrls = new Set(current.bookmarks.map((bookmark) => normalizeUrl(bookmark.url)));
-    const fresh = chosen.filter((link) => !existingUrls.has(link.url));
-    return Math.max(0, Math.min(fresh.length, MAX_BOOKMARKS_HARD - current.bookmarks.length));
+    return chosen.filter((link) => !existingUrls.has(link.url)).length;
   }, [importable, selected, mode, current.bookmarks]);
 
   const toggleFolder = (id: string) => {
@@ -109,7 +103,8 @@ export function ImportPreview({
       mode,
       current,
       selectedFolderIds: selected.size === scan.folders.length ? null : selected,
-      limit: MAX_BOOKMARKS_HARD,
+      // 数据库没有条数上限了，不做截断。
+      limit: null,
     });
     onConfirm({ ...result, mode });
   };
@@ -202,31 +197,17 @@ export function ImportPreview({
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
               <span>
                 替换会丢掉你现有的 {current.bookmarks.length} 个收藏和整理好的分类。
-                导入前会自动存一份撤销点，出错了可以回滚。
+                导入前会自动存一份快照，出错了可以回滚。
               </span>
             </p>
           )}
         </section>
 
         {/*
-          超出上限的提示必须独立于「文件夹选择」区块。
-          早期它被包在 `{scan.folders.length > 1 && ...}` 里面，于是单文件夹的
-          8000 条书签在预览阶段**完全看不到任何提示**，确认后静默截断到 7000——
-          用户只有在导入完成的报告里才会发现少了 1000 条。
+          文件夹选择：备份恢复不提供——它是一个完整快照，挑一部分恢复会让
+          「备份 = 完整快照」这件事变得含糊。书签 HTML 则始终提供，
+          用户经常只想导入其中几个文件夹。
         */}
-        {exceedsLimit && variant === 'html' && (
-          <p className="flex items-start gap-2 rounded-lg border-2 border-ink bg-butter p-3 text-xs font-bold text-ink-fixed">
-            <Info className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>
-              文件里的内容超过 {MAX_BOOKMARKS_HARD} 条上限。
-              {scan.folders.length > 1
-                ? '请取消勾选不需要的文件夹，或只导入一部分。'
-                : '超出部分会被跳过，导入完成后会在报告里列出。'}
-            </span>
-          </p>
-        )}
-
-        {/* 文件夹选择：只有超过上限或用户想精简时才需要。备份恢复不提供——它是完整快照。 */}
         {variant === 'html' && scan.folders.length > 1 && (
           <section className="rounded-lg border-2 border-ink bg-page p-4 shadow-stamp-sm">
             <div className="flex flex-wrap items-center justify-between gap-2">

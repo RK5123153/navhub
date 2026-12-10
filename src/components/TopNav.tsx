@@ -1,4 +1,4 @@
-import { Compass, Flame, Github, Home, Moon, Settings, Sun, Tags } from 'lucide-react';
+import { Compass, Flame, Github, Home, KeyRound, Moon, Settings, ShieldCheck, Sun, Tags } from 'lucide-react';
 import { GITHUB_REPO_URL } from '../constants';
 import type { RouteName } from '../types';
 
@@ -7,6 +7,10 @@ interface TopNavProps {
   onNavigate: (route: RouteName) => void;
   theme: 'light' | 'dark';
   onToggleTheme: () => void;
+  /** 当前是不是管理员：决定钥匙按钮显示成「登录」还是「管理员」。 */
+  isAdmin: boolean;
+  /** 点钥匙按钮：弹管理员登录框（已登录时弹身份框）。 */
+  onAdminClick: () => void;
 }
 
 const NAV_ITEMS: { route: RouteName; label: string; icon: typeof Home }[] = [
@@ -27,7 +31,14 @@ const NAV_ITEMS: { route: RouteName; label: string; icon: typeof Home }[] = [
  * 「新增」按钮已移出顶栏（改为探索页排序行里的主按钮），
  * 「我的收藏」标签页已移除（改为探索页侧栏顶部的「已收藏」筛选项）。
  */
-export function TopNav({ activeRoute, onNavigate, theme, onToggleTheme }: TopNavProps) {
+export function TopNav({
+  activeRoute,
+  onNavigate,
+  theme,
+  onToggleTheme,
+  isAdmin,
+  onAdminClick,
+}: TopNavProps) {
   return (
     <header className="sticky top-0 z-40 border-b-2 border-ink bg-page/95 backdrop-blur-sm">
       <div className="mx-auto flex max-w-7xl items-center gap-2 px-3 py-2.5 md:gap-3 md:px-5 lg:px-8">
@@ -80,7 +91,7 @@ export function TopNav({ activeRoute, onNavigate, theme, onToggleTheme }: TopNav
           </div>
         </nav>
 
-        {/* 右侧操作：只有两个纯图标按钮（皮肤模式 + GitHub），没有任何文字按钮 */}
+        {/* 右侧操作：皮肤模式 + 管理员入口 + GitHub */}
         <div data-testid="topnav-actions" className="flex shrink-0 items-center gap-2">
           <button
             type="button"
@@ -90,6 +101,31 @@ export function TopNav({ activeRoute, onNavigate, theme, onToggleTheme }: TopNav
             title={theme === 'dark' ? '切换到浅色模式' : '切换到深色模式'}
           >
             {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+          </button>
+          {/*
+            管理员入口：读是公开的，只有写才需要管理员身份。
+            游客看到钥匙（点一下登录），管理员看到盾牌徽章（点一下看身份 / 退出）。
+          */}
+          <button
+            type="button"
+            data-testid="topnav-admin"
+            className={
+              isAdmin
+                ? 'stamp-btn stamp-btn-primary gap-1.5 px-2.5 py-1.5'
+                : 'stamp-btn stamp-btn-ghost px-2.5 py-1.5'
+            }
+            onClick={onAdminClick}
+            aria-label={isAdmin ? '当前身份：管理员' : '管理员登录'}
+            title={isAdmin ? '当前身份：管理员（点击可退出）' : '管理员登录：只有改动数据才需要'}
+          >
+            {isAdmin ? (
+              <>
+                <ShieldCheck className="h-4 w-4" />
+                <span className="hidden text-xs font-extrabold sm:inline">管理员</span>
+              </>
+            ) : (
+              <KeyRound className="h-4 w-4" />
+            )}
           </button>
           <a
             href={GITHUB_REPO_URL}

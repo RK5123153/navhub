@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
+import { AdminProvider } from './store/useAdmin';
 import './index.css';
 
 const container = document.getElementById('root');
@@ -10,7 +11,13 @@ if (!container) {
 
 createRoot(container).render(
   <StrictMode>
-    <App />
+    {/*
+      AdminProvider 包在最外层：身份判断与「管理员登录」弹窗要在
+      App 之下也存在，否则子组件没法用闸门。
+    */}
+    <AdminProvider>
+      <App />
+    </AdminProvider>
   </StrictMode>,
 );
 
